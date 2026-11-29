@@ -288,6 +288,18 @@ class TileChat {
     if (!source.configured(this.store)) return [this.msg('Сначала укажите в Настройках, где лежат характеристики: Excel-файл или Google Таблица.', { kind: 'warn' })];
     const model = await source.load(this.store);
     const out = []; const releases = []; const packs = []; const other = []; const images = []; const specs = [];
+    // архивы (ZIP, RAR): распаковать, картинки — дальше по общим правилам; папки внутри архива — подсказка (формат_цвет)
+    const archives = require('./archives'); const hints = {}; const unpacked = [];
+    for (const f of files.filter(archives.isArchive)) {
+      try {
+        const r = await archives.extract(f, this.store.file('tmp-archives'));
+        for (const im of r.images) { images.push(im.path); hints[im.path] = path.dirname(im.rel) === '.' ? '' : path.dirname(im.rel); }
+        unpacked.push(`«${path.basename(f)}»: картинок ${r.images.length}` + (r.video.length ? `, видео ${r.video.length} (не кладу)` : '') + (r.other.length ? `, других файлов ${r.other.length} (пропускаю)` : ''));
+      } catch (e) { out.push(this.msg(`Архив «${path.basename(f)}»: ${e.message || e}`, { kind: 'bad' })); }
+    }
+    if (unpacked.length) out.push(this.msg('Распаковал ' + unpacked.join('; ') + '.'));
+    this.hints = Object.assign(this.hints || {}, hints);
+    files = files.filter((f) => !archives.isArchive(f));
     for (const f of files) {
       const name = path.basename(f);
       if (filesLib.kindOf(f) === 'image') { images.push(f); continue; }
@@ -412,7 +424,7 @@ class TileChat {
     const target = names.main(viaBase || coll.name);
     const alias = [...new Set([coll.name, names.main(coll.name), ...this.twins().filter((t) => sheet.norm(t.base) === sheet.norm(target)).map((t) => t.name)])].filter((n) => sheet.norm(n) !== sheet.norm(target));
     let p;
-    try { p = await add.plan({ model, store: this.store, root, dir: found.dir, parent: found.parent, collName: target, alias }, files, text); } catch (e) {
+    try { p = await add.plan({ model, store: this.store, root, dir: found.dir, parent: found.parent, collName: target, alias, hints: this.hints || {} }, files, text); } catch (e) {
       this.journal.add('failed', 'План раскладки картинок', { error: String(e.stack || e) });
       return [this.msg('Не смог составить план: ' + (e.message || e), { kind: 'bad' })];
     }
@@ -801,7 +813,7 @@ const HELP = [
   '• Показать: «что есть по 89192», «покажи картинку 89192», «покажи визуализации по Alpina Wood»',
   '• Файлы: перетащите в чат файл выпуска плитки — проверю, нет ли новых артикулов; файл упаковочных данных — сверю и обновлю упаковку. К файлу можно дописать, что сделать.',
   '• Файл характеристик: перетащите Excel в том же виде, что таблица (например, от технолога), — покажу, чем отличается, и внесу после «Выполнить». Пустые ячейки файла ничего не стирают',
-  '• Картинки: перетащите в чат и подпишите «фейсы в Kassel», «рендеры в Kassel 600x600 main», «живые фото в Kassel» или «фото товара 81258» — назову по правилам Katalog_optimize, проверю по таблице и размеру, покажу «было → станет». Малые текстуры увеличу сам (модель SwinIR, без Photoshop). Цвет по-английски можно подсказать: «81258 цвет light grey»',
+  '• Картинки (можно архивом ZIP или RAR): перетащите в чат и подпишите «фейсы в Kassel», «рендеры в Kassel 600x600 main», «живые фото в Kassel» или «фото товара 81258» — назову по правилам Katalog_optimize, проверю по таблице и размеру, покажу «было → станет». Малые текстуры увеличу сам (модель SwinIR, без Photoshop). Цвет по-английски можно подсказать: «81258 цвет light grey»',
   '• История выпусков: «когда выпускался 97742», «история выпусков Kassel» — собирается из файлов выпуска, которые вы перетаскиваете в чат',
   '• Записать задачу:\n  «задача: отправить файл технологу #плитка»',
   'Перед любым изменением я показываю план. Без кнопки «Выполнить» ничего не меняется. Всё, что не понял или не смог, попадает в журнал разработчику.',

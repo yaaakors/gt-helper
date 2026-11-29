@@ -179,6 +179,15 @@ class Planner {
     let mid = cut ? cut[0] : '';
     let fmt = K.findFmt(K.cmToMm(mid, this.collFmts)); if (fmt) mid = K.cmToMm(mid, this.collFmts).replace(fmt.raw, ' ');
     let ws = K.words(mid).filter((w) => !/^\d+$/.test(w));
+    // файл из архива: папка внутри архива («600x600_grey», «Kassel/1200x600 light grey») — подсказка формата и цвета
+    const hint = (this.hints && this.hints[f]) || '';
+    if (hint && (!fmt || !ws.length)) {
+      let h = hint.split(/[\\/]/).pop().replace(/(?<!\d)(\d{2,4})[_\s](\d{2,4})(?![\dxх×])/u, '$1x$2');
+      const hc = K.cutCollection(h.replace(/_/g, ' '), this.collName); if (hc) h = hc[0];
+      const hf = K.findFmt(K.cmToMm(h, this.collFmts));
+      if (!fmt && hf) { fmt = hf; why.push('формат — по папке в архиве «' + hint + '»'); }
+      if (!ws.length) { const hw = K.words(hf ? K.cmToMm(h, this.collFmts).replace(hf.raw, ' ') : h).filter((w) => !/^\d+$/.test(w) && !/^fr\d*$/.test(w)); if (hw.length) { ws = hw; why.push('цвет — по папке в архиве «' + hint + '»'); } }
+    }
     if (!fmt && cap.fmts.length === 1) fmt = cap.fmts[0];
     if (!ws.length) ws = cap.latin;
     const feat = ws.filter((w) => K.FEATURES.includes(w)); const cw = this.colorsIn(ws.filter((w) => !K.FEATURES.includes(w)));
