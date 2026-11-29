@@ -3,7 +3,11 @@
 const fs = require('fs');
 const path = require('path');
 
+const K = require('./katalog');
 const SUBDIRS = ['Faces', 'Рендери', 'Живі фото та відео'];
+// верхние папки: бренды, «2026», «_Ексклюзиви …», «_Власний імпорт»; служебные («_…», Архів, bump…) — пропускаем
+const topOk = (n) => !n.startsWith('.') && !n.startsWith('$') && (!n.startsWith('_') || /^_(ексклюзив|власний імпорт)/i.test(n)) && !K.IGNORE_DIRS.includes(n.trim().toLowerCase());
+const collOk = (n) => !K.IGNORE_DIRS.includes(n.trim().toLowerCase()) && !K.SKIP_DIRS.includes(n.trim().toLowerCase()) && !n.startsWith('.');
 const squash = (s) => String(s || '').toLowerCase().replace(/\(.*?\)/g, '').replace(/[^a-zа-яіїєґ0-9]/gi, '');
 
 function dirs(p) {
@@ -13,7 +17,7 @@ function dirs(p) {
 function brands(root) {
   if (!root) return null;
   const list = dirs(root);
-  return list && list.filter((n) => !n.startsWith('.') && !n.startsWith('$') && (!n.startsWith('_') || /^_ексклюзив/i.test(n)));
+  return list && list.filter(topOk);
 }
 /** Найти уже существующую папку коллекции: <верхняя>\<Колекція> или <верхняя>\<Виробник>\<Колекція> */
 function findCollection(root, tops, collection) {
@@ -65,17 +69,17 @@ let idx = null; let building = null;
 async function build(root) {
   const all = await adirs(root, 5000);
   if (!all) return null;
-  const tops = all.filter((n) => !n.startsWith('.') && !n.startsWith('$') && (!n.startsWith('_') || /^_ексклюзив/i.test(n)));
+  const tops = all.filter(topOk);
   const map = new Map(); const level1 = [];
   const l1 = await Promise.all(tops.map((t) => adirs(path.join(root, t))));
-  tops.forEach((t, i) => { for (const n of l1[i] || []) { const e = { parent: t, name: n, subs: null }; level1.push(e); if (!map.has(squash(n))) map.set(squash(n), e); } });
+  tops.forEach((t, i) => { for (const n of (l1[i] || []).filter(collOk)) { const e = { parent: t, name: n, subs: null }; level1.push(e); if (!map.has(squash(n))) map.set(squash(n), e); } });
   // второй уровень (<верхняя>\<Виробник>\<Колекція>) — по 12 папок одновременно
   let next = 0;
   await Promise.all(Array.from({ length: 12 }, async () => {
     while (next < level1.length) {
       const e = level1[next++]; const kids = await adirs(path.join(root, e.parent, e.name));
       e.subs = kids || [];
-      if (kids && !kids.some((k) => SUBDIRS.includes(k))) for (const k of kids) if (!map.has(squash(k))) map.set(squash(k), { parent: path.join(e.parent, e.name), name: k, subs: null });
+      if (kids && !kids.some((k) => K.SUBDIR_FIX[k.trim().toLowerCase()])) for (const k of kids.filter(collOk)) if (!map.has(squash(k))) map.set(squash(k), { parent: path.join(e.parent, e.name), name: k, subs: null });
     }
   }));
   return { root, at: Date.now(), tops, map };

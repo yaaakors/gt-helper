@@ -1,7 +1,7 @@
 {
   "name": "gt-helper",
   "productName": "GT Помощник",
-  "version": "0.5.8",
+  "version": "0.6.0",
   "description": "Личный помощник: чат для работы с плиткой и планировщик задач",
   "author": "Vit",
   "license": "UNLICENSED",
@@ -15,6 +15,7 @@
   "dependencies": {
     "electron-updater": "^6.8.11",
     "exceljs": "^4.4.0",
+    "onnxruntime-node": "^1.31.1",
     "sharp": "^0.34.5",
     "xlsx": "^0.18.5"
   },
@@ -32,7 +33,10 @@
       "core/**",
       "ui/**",
       "google/**",
-      "package.json"
+      "package.json",
+      "!**/node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
+      "!**/node_modules/onnxruntime-node/bin/napi-v*/linux/**",
+      "!**/node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**"
     ],
     "win": {
       "target": [
@@ -62,7 +66,19 @@
     ],
     "asarUnpack": [
       "**/node_modules/sharp/**",
-      "**/node_modules/@img/**"
+      "**/node_modules/@img/**",
+      "**/node_modules/onnxruntime-node/**",
+      "**/node_modules/onnxruntime-common/**"
+    ],
+    "extraResources": [
+      {
+        "from": "models",
+        "to": "models",
+        "filter": [
+          "*.onnx",
+          "*.txt"
+        ]
+      }
     ]
   }
 }

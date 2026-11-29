@@ -1,6 +1,9 @@
-// Оптимизация картинок при раскладке по папкам: убрать служебные данные, при необходимости перевести в sRGB.
-// Качество не теряется: обычный JPEG не пережимается (вырезаются только служебные блоки), PNG/WebP — без потерь.
-// Размер в пикселях и плотность (dpi) не меняются. Исходный файл не трогаем.
+// Картинки для Katalog_optimize (правила 29.11.2026, раздел 6 и 7).
+// Оптимизация JPG без потери качества: картинка не пересжимается, меняются только служебные блоки файла —
+// убираются EXIF, XMP, данные Photoshop, миниатюры, комментарии и прочие APP-блоки;
+// остаются цветовой профиль ICC, блок Adobe, таблицы. Плотность пишется в JFIF: текстуры 100 dpi, фото товара 64 dpi,
+// у рендеров и живых фото не меняется. EXIF с поворотом — файл не чистим (иначе фото ляжет боком).
+// PNG, TIF, PSD — кладутся как есть. Исходный файл не трогаем.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -11,92 +14,147 @@ function sharp() {
   return lib;
 }
 
-/** Плотность в заголовке JPEG (после пережатия она сбрасывается в 72 — возвращаем исходную) */
-function setJpegDpi(buf, dpi) {
-  if (!dpi || buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return buf;
-  const d = Math.max(1, Math.min(65535, Math.round(dpi)));
-  if (buf[2] === 0xff && buf[3] === 0xe0 && buf.toString('latin1', 6, 10) === 'JFIF') { buf[13] = 1; buf.writeUInt16BE(d, 14); buf.writeUInt16BE(d, 16); return buf; }
-  // заголовка с плотностью нет — добавляем его сразу после начала файла (1 = точек на дюйм)
-  const head = Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, d >> 8, d & 255, d >> 8, d & 255, 0x00, 0x00]);
-  return Buffer.concat([buf.subarray(0, 2), head, buf.subarray(2)]);
-}
-
-/** Профиль — обычный sRGB? (тогда его можно просто убрать, цвета не изменятся) */
-function isSrgbProfile(icc) {
-  if (!icc || icc.length < 132) return true;
-  const t = icc.toString('latin1').replace(/\0/g, '');
-  return /srgb|iec61966-2[.-]1/i.test(t) && !/adobe|display p3|prophoto|cmyk|fogra|coated/i.test(t);
+/** Поворот из EXIF (1 — обычный) */
+function exifOrientation(seg) {
+  const t = seg.subarray(10); if (t.length < 8) return 1;
+  const le = t.toString('latin1', 0, 2) === 'II';
+  const u16 = (o) => (t.length >= o + 2 ? (le ? t.readUInt16LE(o) : t.readUInt16BE(o)) : 0);
+  const u32 = (o) => (t.length >= o + 4 ? (le ? t.readUInt32LE(o) : t.readUInt32BE(o)) : 0);
+  const ifd = u32(4); const n = u16(ifd);
+  for (let i = 0; i < n && i < 200; i++) { const e = ifd + 2 + i * 12; if (u16(e) === 0x0112) return u16(e + 8) || 1; }
+  return 1;
 }
 
 /**
- * JPEG без пережатия: вырезаем служебные блоки, сама картинка (сжатые данные) остаётся байт в байт.
- * Оставляем то, без чего картинка покажется иначе: таблицы, кадр, APP0 (плотность), APP14 (Adobe, цвета),
- * а EXIF — только если в нём записан поворот.
+ * Очистка JPEG без пережатия — тот же разбор, что jpegClean() в gt-files.php.
+ * dpi > 0 — записать плотность (в JFIF; если его нет и нет блока Adobe — создать).
+ * Возвращает { buf } или { why: 'rotated' | 'notjpeg' | 'broken' }.
  */
-function stripJpeg(buf, keepExif) {
-  if (buf[0] !== 0xff || buf[1] !== 0xd8) return null;
-  const parts = [buf.subarray(0, 2)]; let i = 2;
-  while (i + 4 <= buf.length) {
-    if (buf[i] !== 0xff) return null;
-    const m = buf[i + 1];
-    if (m === 0xff) { i++; continue; }
-    if (m === 0xda) { parts.push(buf.subarray(i)); return Buffer.concat(parts); } // начались данные картинки — дальше всё как есть
-    const len = buf.readUInt16BE(i + 2); const seg = buf.subarray(i, i + 2 + len);
-    if (i + 2 + len > buf.length) return null;
-    const drop = (m >= 0xe1 && m <= 0xef && m !== 0xee && !(m === 0xe1 && keepExif && seg.toString('latin1', 4, 8) === 'Exif')) || m === 0xfe;
-    if (!drop) parts.push(seg);
-    i += 2 + len;
+function jpegClean(d, dpi) {
+  if (d.length < 4 || d[0] !== 0xff || d[1] !== 0xd8) return { why: 'notjpeg' };
+  const segs = []; let p = 2; const n = d.length; let hasJfif = false; let hasAdobe = false;
+  for (;;) {
+    if (p + 4 > n || d[p] !== 0xff) return { why: 'broken' };
+    const mk = d[p + 1];
+    if (mk === 0xff) { p++; continue; }
+    if (mk === 0xda) break; // дальше — само изображение, копируем как есть
+    if (mk === 0xd8 || (mk >= 0xd0 && mk <= 0xd7) || mk === 0x01) { p += 2; continue; }
+    const len = d.readUInt16BE(p + 2);
+    if (len < 2 || p + 2 + len > n) return { why: 'broken' };
+    const seg = d.subarray(p, p + 2 + len); const id = d.toString('latin1', p + 4, p + 18);
+    if (mk === 0xe0) {
+      if (id.startsWith('JFIF\0') && len >= 16 && !hasJfif) {
+        hasJfif = true;
+        const j = Buffer.from(seg.subarray(0, 18));
+        j.writeUInt16BE(0x10, 2); // без миниатюры
+        if (dpi > 0) { j[11] = 1; j.writeUInt16BE(dpi, 12); j.writeUInt16BE(dpi, 14); }
+        j[16] = 0; j[17] = 0;
+        segs.push(j);
+      }
+    } else if (mk === 0xe1) {
+      if (id.startsWith('Exif\0') && exifOrientation(seg) !== 1) return { why: 'rotated' };
+    } else if (mk === 0xe2) {
+      if (id.startsWith('ICC_PROFILE\0')) segs.push(seg);
+    } else if (mk === 0xee) {
+      if (id.startsWith('Adobe')) { hasAdobe = true; segs.push(seg); }
+    } else if (mk === 0xfe || (mk >= 0xe0 && mk <= 0xef)) {
+      // комментарии и прочие APP — убираем
+    } else segs.push(seg); // таблицы, размер, кодирование — оставляем
+    p += len + 2;
   }
-  return null;
+  if (!hasJfif && !hasAdobe && dpi > 0) segs.unshift(Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, dpi >> 8, dpi & 255, dpi >> 8, dpi & 255, 0x00, 0x00]));
+  return { buf: Buffer.concat([d.subarray(0, 2), ...segs, d.subarray(p)]) };
 }
+
+/** ICC-профиль из JPEG — готовыми блоками APP2 (чтобы цвета не изменились после пересохранения) */
+function jpegIcc(d) {
+  const out = []; let p = 2;
+  while (p + 4 <= d.length && d[p] === 0xff) {
+    const mk = d[p + 1]; if (mk === 0xda || mk === 0xd9) break;
+    if (mk === 0xff) { p++; continue; }
+    const len = d.readUInt16BE(p + 2);
+    if (mk === 0xe2 && d.toString('latin1', p + 4, p + 16) === 'ICC_PROFILE\0') out.push(d.subarray(p, p + 2 + len));
+    p += len + 2;
+  }
+  return Buffer.concat(out);
+}
+/** Убрать из JPEG все ICC-блоки (перед вставкой профиля исходника) */
+function dropIcc(d) {
+  const parts = [d.subarray(0, 2)]; let p = 2;
+  while (p + 4 <= d.length && d[p] === 0xff) {
+    const mk = d[p + 1]; if (mk === 0xda) break;
+    if (mk === 0xff) { p++; continue; }
+    const len = d.readUInt16BE(p + 2);
+    if (!(mk === 0xe2 && d.toString('latin1', p + 4, p + 16) === 'ICC_PROFILE\0')) parts.push(d.subarray(p, p + 2 + len));
+    p += len + 2;
+  }
+  parts.push(d.subarray(p));
+  return Buffer.concat(parts);
+}
+
+/** Размер картинки: {w, h, orientation, pages, space} или null */
+async function size(file) {
+  const S = sharp(); if (!S) return null;
+  try { const m = await S(file, { failOn: 'none' }).metadata(); return { w: m.width, h: m.height, orientation: m.orientation || 1, pages: m.pages || 1, space: m.space, depth: m.depth }; } catch { return null; }
+}
+
+/** Плотность для вида файла: текстуры 100, фото товара 64, рендеры и живые фото — не меняем */
+const DPI = { face: 100, photo: 64, render: 0, live: 0 };
 
 /**
  * Положить картинку src в dest (dest не должен существовать).
- * Возвращает { before, after, mode: 'optimized' | 'kept' | 'copied', note }.
- * opts.dpi — принудительная плотность (для изображений товара — 150); иначе сохраняется исходная.
+ * kind: face | photo | render | live. Возвращает { before, after, mode: 'optimized' | 'kept' | 'copied', note, warn }.
  */
-async function save(src, dest, opts) {
-  const before = fs.statSync(src).size; const ext = path.extname(src).toLowerCase();
-  const plain = (mode, note) => { fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL); return { before, after: before, mode, note: note || '' }; };
-  const kind = ['.jpg', '.jpeg'].includes(ext) ? 'jpeg' : ext === '.png' ? 'png' : ext === '.webp' ? 'webp' : '';
-  if (!kind) return plain('copied', 'этот вид файлов не оптимизирую');
-  const S = sharp();
-  if (!S) return plain('copied', 'оптимизация недоступна: ' + libError);
-  let meta; let buf; let lossless = false;
-  try {
-    meta = await S(src, { failOn: 'none' }).metadata();
-    const srgb = (meta.space === 'srgb' || meta.space === 'b-w') && isSrgbProfile(meta.icc);
-    if (kind !== 'jpeg' && /short|16/.test(String(meta.depth))) return plain('kept', '16 бит на канал — оставил как есть, чтобы не терять точность цвета');
-    if (kind === 'jpeg' && srgb) {
-      // обычный случай: качество не трогаем вообще — только убираем лишнее
-      buf = stripJpeg(fs.readFileSync(src), (meta.orientation || 1) > 1); lossless = !!buf;
-    }
-    if (!buf) {
-      // другой цветовой профиль (CMYK, Adobe RGB…) — без пересчёта цвета поменяются, поэтому пересчитываем в sRGB
-      // с максимальным качеством; PNG и WebP — без потерь
-      let p = S(src, { failOn: 'none' }).rotate();
-      if (kind === 'jpeg') p = p.jpeg({ quality: 95, chromaSubsampling: '4:4:4', mozjpeg: true });
-      else if (kind === 'png') p = p.png({ compressionLevel: 9, adaptiveFiltering: true, palette: false });
-      else p = p.webp({ lossless: true });
-      buf = await p.toBuffer();
-    }
-  } catch (e) { return plain('copied', 'не смог обработать: ' + String(e.message || e).split('\n')[0]); }
-  const dpi = (opts && opts.dpi) || meta.density || 0;
-  if (kind === 'jpeg') buf = setJpegDpi(buf, dpi || 72);
-  const wasRgb = (meta.space === 'srgb' || meta.space === 'b-w') && isSrgbProfile(meta.icc);
-  // уже лёгкий файл в sRGB: пережатие ничего не даст, а качество тронет — кладём как есть
-  if (wasRgb && !meta.icc && !meta.exif && !meta.xmp && !meta.iptc && buf.length >= before * 0.97 && !(opts && opts.dpi)) return plain('kept');
-  if (wasRgb && buf.length >= before && !(opts && opts.dpi)) return plain('kept');
-  fs.writeFileSync(dest, buf, { flag: 'wx' });
-  // проверка: файл читается, размер в пикселях тот же
-  try {
-    const out = await S(dest).metadata(); const turned = !lossless && (meta.orientation || 1) >= 5;
-    const w = turned ? meta.height : meta.width; const h = turned ? meta.width : meta.height;
-    if (out.width !== w || out.height !== h) throw new Error(`размер в пикселях изменился: ${w}x${h} → ${out.width}x${out.height}`);
-  } catch (e) { try { fs.unlinkSync(dest); } catch { /* не успел создаться */ } return plain('copied', 'проверка после оптимизации не прошла (' + String(e.message || e).split('\n')[0] + ') — положил исходный файл'); }
-  return { before, after: buf.length, mode: 'optimized', note: wasRgb ? '' : `цвета переведены в sRGB (было: ${meta.space === 'srgb' ? 'другой RGB-профиль' : String(meta.space).toUpperCase()}) — пересохранено с максимальным качеством` };
+async function save(src, dest, kind) {
+  const before = fs.statSync(src).size; const e = path.extname(src).toLowerCase();
+  const plain = (mode, note, warn) => { fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL); return { before, after: before, mode, note: note || '', warn: !!warn }; };
+  if (!['.jpg', '.jpeg'].includes(e)) return plain('copied', ''); // PNG, TIF, PSD — как есть
+  const d = fs.readFileSync(src);
+  const r = jpegClean(d, DPI[kind] || 0);
+  if (r.why === 'rotated') return plain('kept', 'в файле записан поворот (EXIF) — оставил как есть, не чистил, иначе фото ляжет боком. Лучше пересохранить его уже повёрнутым', true);
+  if (!r.buf) return plain('kept', 'не смог разобрать JPEG — положил как есть', true);
+  fs.writeFileSync(dest, r.buf, { flag: 'wx' });
+  return { before, after: r.buf.length, mode: 'optimized', note: '' };
+}
+
+/** TIF → JPG с тем же именем (сайт берёт только JPG). Максимальное качество (как «12» в Photoshop), профиль ICC сохраняется. */
+async function jpgFromTif(src, dest) {
+  const S = sharp(); if (!S) throw new Error('обработка картинок недоступна: ' + libError);
+  const buf = await S(src, { failOn: 'none', pages: 1 }).rotate().flatten({ background: '#ffffff' }).keepIccProfile().jpeg({ quality: 100, chromaSubsampling: '4:4:4' }).toBuffer();
+  const r = jpegClean(buf, 0);
+  fs.writeFileSync(dest, r.buf || buf, { flag: 'wx' });
+  return (r.buf || buf).length;
+}
+
+/**
+ * Фото товара из текстуры (раздел 7): повернуть как старое фото, уменьшить бикубически до нормы (не увеличивать),
+ * JPG качество 92, ICC скопировать из текстуры, оптимизация, 64 dpi.
+ * opts: { need, old: {w,h} | null }. Возвращает { w, h, rot } или { skip: 'причина' }.
+ */
+function photoJob(face, opts) {
+  let { w, h } = face; const ps = opts.old;
+  const rot = !!(ps && w !== h && ps.w !== ps.h && ((w > h) !== (ps.w > ps.h)));
+  if (rot) [w, h] = [h, w];
+  const k = Math.min(1, opts.need / Math.max(w, h));
+  const nw = Math.round(w * k); const nh = Math.round(h * k);
+  if (ps && Math.max(nw, nh) <= Math.max(ps.w, ps.h)) return { skip: 'текстура не больше нынешнего фото — оставляю фото как есть', nw, nh, rot };
+  if (ps && ps.w !== ps.h && nw !== nh && Math.abs(nw / nh - ps.w / ps.h) > 0.05) return { skip: 'пропорции текстуры отличаются от фото больше чем на 5 % — проверьте вручную', nw, nh, rot };
+  return { nw, nh, rot };
+}
+async function makePhoto(faceFile, dest, job) {
+  const S = sharp(); if (!S) throw new Error('обработка картинок недоступна: ' + libError);
+  const src = fs.readFileSync(faceFile);
+  let p = S(src, { failOn: 'none' }).rotate(); // поворот из EXIF текстуры, если есть
+  if (job.rot) p = p.rotate(90);
+  let jpg = await p.resize(job.nw, job.nh, { fit: 'fill', kernel: 'cubic' }).jpeg({ quality: 92 }).toBuffer();
+  const icc = jpegIcc(src);
+  if (icc.length) jpg = Buffer.concat([jpg.subarray(0, 2), icc, dropIcc(jpg).subarray(2)]);
+  const r = jpegClean(jpg, DPI.photo);
+  const out = r.buf || jpg;
+  fs.writeFileSync(dest, out, { flag: 'wx' });
+  return out.length;
 }
 
 const sizeText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ');
 
-module.exports = { save, sizeText, available: () => !!sharp(), error: () => libError };
+module.exports = { save, size, jpegClean, jpegIcc, jpgFromTif, photoJob, makePhoto, sizeText, DPI, available: () => !!sharp(), error: () => libError };

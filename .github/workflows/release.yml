@@ -27,6 +27,8 @@ jobs:
           if gh release view "v$v" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "latest.yml"; then echo "exists=true" >> "$GITHUB_OUTPUT"; else echo "exists=false" >> "$GITHUB_OUTPUT"; fi
       - if: steps.check.outputs.exists == 'false'
         run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - if: steps.check.outputs.exists == 'false'
         run: npx electron-builder --win nsis --publish never
       - name: Опубликовать выпуск

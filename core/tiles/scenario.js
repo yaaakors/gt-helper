@@ -44,7 +44,7 @@ class TileChat {
     if (!text && !(files && files.length)) return [];
     try {
       if (files && files.length) { this.awaiting = null; this.draft = null; return await this.handleFiles(text, files); }
-      if (this.held && Date.now() - this.held.time < 15 * 60 * 1000 && !/^(отмена|отмени|стоп|не надо)$/iu.test(text) && text.split(/\s+/).length <= 8) { const h = this.held; this.held = null; if (source.configured(this.store)) return await this.planImages(await source.load(this.store), text, h.files); }
+      if (this.held && Date.now() - this.held.time < 15 * 60 * 1000 && !/^(отмена|отмени|стоп|не надо)$/iu.test(text) && text.split(/\s+/).length <= 8) { const h = this.held; this.held = null; if (source.configured(this.store)) return await this.planImages(await source.load(this.store), (h.text ? h.text + ' ' : '') + text, h.files); }
       this.held = null;
       // кнопка «Добавить <артикул>» после проверки выпуска
       const pick = /^Добавить ([\p{L}\d]+)$/u.exec(text);
@@ -370,70 +370,109 @@ class TileChat {
     return out;
   }
 
-  /** Картинки из чата → план «скопировать в папку коллекции» (Faces / Рендери / Живі фото та відео) */
+  /** Картинки из чата → план по правилам Katalog_optimize: имена, проверки, размеры (core/tiles/addimages.js) */
   async planImages(model, text, files) {
     this.model = model;
+    const add = require('./addimages');
     const low = String(text || '').toLowerCase();
-    const sub = /фейс|face|лиц/iu.test(low) ? folders.SUBDIRS[0] : /рендер|визуал|візуал|интерьер|інтер/iu.test(low) ? folders.SUBDIRS[1] : /жив|видео|відео|фото/iu.test(low) ? folders.SUBDIRS[2] : null;
+    // для картинок таблицу всегда читаем свежую; нет связи — берём последнюю и предупреждаем
+    let stale = '';
+    try { model = await source.load(this.store, true); this.model = model; } catch (e) { stale = 'Не смог прочитать свежую таблицу (' + String(e.message || e).split('\n')[0] + ') — проверяю по последней прочитанной.'; }
+    const kind = add.kindFromText(text) || files.map((f) => add.kindFromName(f, model)).find(Boolean);
     // коллекция: самое длинное название из характеристик, которое есть в подписи
     const sq = (x) => sheet.norm(x).replace(/[^\p{L}\d]/gu, '');
     let coll = null;
     for (const c of model.collections.values()) if (sq(c.name).length >= 3 && sq(low).includes(sq(c.name)) && (!coll || c.name.length > coll.name.length)) coll = c;
     if (!coll) { const lab = names.labels([...model.collections.values()].map((c) => c.name)); let hit = null; for (const k of lab.keys()) if (k.length >= 4 && sq(low).includes(sq(k)) && (!hit || k.length > hit.length)) hit = k; hit = hit || names.find(text, [...lab.keys()]); if (hit) coll = model.collections.get(sheet.norm(lab.get(hit))); }
+    // по артикулу в подписи или в имени файла («… - 812580.jpg»)
+    if (!coll) {
+      const words = String(text || '').split(/[\s,;]+/).concat(files.map((f) => (/\s-\s*([^\s-]+)\s*$/.exec(path.basename(f, path.extname(f))) || [])[1] || ''));
+      for (const w of words) { const a = String(w).toLowerCase(); const rec = model.byArticle.get(a) || model.byArticle.get(a.slice(0, -1)); if (rec && rec.collection) { coll = model.collections.get(sheet.norm(rec.collection)); break; } }
+    }
+    // по имени файла («Kassel_grey_600x600_fr1.jpg»)
+    if (!coll) for (const f of files) { const st = path.basename(f).replace(/_/g, ' '); for (const c of model.collections.values()) if (sq(st).startsWith(sq(names.main(c.name))) && sq(names.main(c.name)).length >= 4 && (!coll || c.name.length > coll.name.length)) coll = c; }
     // второе название, которого нет в характеристиках (например, выведенное) — берём основную коллекцию
     if (!coll) for (const t of this.twins()) if (sq(low).includes(sq(t.name))) coll = model.collections.get(sheet.norm(t.base)) || { name: t.base, tm: {} };
-    if (!sub || !coll) {
-      this.held = { files, time: Date.now() };
-      const what = !sub && !coll ? 'что это за картинки и для какой коллекции' : !sub ? 'что это за картинки: фейсы, рендеры или живые фото' : 'для какой коллекции (в подписи не нашёл названия из характеристик)';
-      return [this.msg(`Картинок принял — ${files.length}. Напишите, ${what}. Например: «фейсы в Kassel». Заново прикладывать не нужно.`)];
+    if (!kind || !coll) {
+      this.held = { files, text, time: Date.now() };
+      const what = !kind && !coll ? 'что это за картинки и для какой коллекции' : !kind ? 'что это за картинки: фейсы (текстуры), рендеры, живые фото или фото товара' : 'для какой коллекции (в подписи не нашёл названия из характеристик)';
+      return [this.msg(`Картинок принял — ${files.length}. Напишите, ${what}. Например: «фейсы в Kassel» или «фото товара 81258». Заново прикладывать не нужно.`)];
     }
     this.held = null;
     const root = this.store.get('catalogRoot');
     if (!root) return [this.msg('В Настройках не указана папка каталога на сети — положить картинки некуда.', { kind: 'warn' })];
     const ix = await folders.index(root);
     if (!ix) return [this.msg(`Сетевая папка сейчас недоступна (${root}). Попробуйте позже — картинки приложите ещё раз.`, { kind: 'bad' })];
+    // цвета по-английски: учимся по именам фото в каталоге (в фоне, раз в сутки)
+    require('./colors-en').learn(this.store, ix, model, folders);
     let found = folders.find(ix, coll.name); let viaBase = '';
     if (!found && this.baseOf(coll.name)) { viaBase = this.baseOf(coll.name); found = folders.find(ix, viaBase); }
     if (!found) return [this.msg(`У коллекции ${coll.name} ещё нет папки на сети. Сначала напишите «создай папки для ${coll.name}», потом приложите картинки ещё раз.`, { kind: 'warn' })];
-    const dir = path.join(found.dir, sub);
-    // имя файла: вместо второго названия (Denver) — основное название коллекции (Kassel)
-    const target = viaBase || coll.name;
+    // в имени файла — основное название коллекции (Kassel, а не Denver), как в таблице, без скобок
+    const target = names.main(viaBase || coll.name);
     const alias = [...new Set([coll.name, names.main(coll.name), ...this.twins().filter((t) => sheet.norm(t.base) === sheet.norm(target)).map((t) => t.name)])].filter((n) => sheet.norm(n) !== sheet.norm(target));
-    // Имя файла: характеристики через «_», слова внутри одной характеристики — через пробел:
-    // «Denver_light_grey_1200x600_fr1.jpg» → «Kassel_light grey_1200x600_fr1.jpg», подпапка «1200х600_light grey»
-    const subs = sub === folders.SUBDIRS[0] ? ((await folders.subdirs(dir)) || []) : [];
-    const xk = (v) => v.toLowerCase().replace(/[xх×]/g, 'x').replace(/[\s_]+/g, ' ');
-    const isFmt = (t) => /^\d{2,4}[xхX×Х]\d{2,4}$/.test(t); const isMark = (t) => /^fr\d*$/i.test(t) || /^\d+$/.test(t) || /^(main|closeup|ai)$/i.test(t);
-    const lead = [target, ...alias].sort((a, b) => b.length - a.length).map((n) => new RegExp('^' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '[\\s_-]+') + '(?=[\\s_.-]|$)', 'i'));
-    const read = (file) => {
-      const ext = path.extname(file); const stem = file.slice(0, file.length - ext.length);
-      const re = lead.find((r) => r.test(stem)); if (!re) return { name: file, folder: null };
-      const groups = []; let words = []; let format = ''; const colors = [];
-      const flush = () => { if (words.length) { groups.push(words.join(' ')); colors.push(words.join(' ')); words = []; } };
-      for (const t of stem.replace(re, '').split(/[_\s]+/).filter(Boolean)) {
-        if (isFmt(t)) { flush(); groups.push(t); format = format || t; } else if (isMark(t)) { flush(); groups.push(t); } else words.push(t);
-      }
-      flush();
-      const want = format && colors.length ? format.replace(/[xX×Х]/g, 'х') + '_' + colors[0] : null;
-      return { name: [target, ...groups].join('_') + ext, folder: want && (subs.find((d) => xk(d) === xk(want)) || want) };
-    };
-    const items = []; const seen = new Map(); let loose = 0;
-    for (const f of files) {
-      const r = read(path.basename(f)); const name = r.name; let folder = sub === folders.SUBDIRS[0] ? r.folder : '';
-      if (folder === null) { folder = ''; loose++; }
-      const key = folder.toLowerCase();
-      if (!seen.has(key)) seen.set(key, new Set(((await folders.images(path.join(dir, folder))) || []).map((n) => n.toLowerCase())));
-      items.push({ src: f, name, was: name !== path.basename(f) ? path.basename(f) : '', folder, isNew: !!folder && !subs.some((d) => d === folder), exists: seen.get(key).has(name.toLowerCase()) });
+    let p;
+    try { p = await add.plan({ model, store: this.store, root, dir: found.dir, parent: found.parent, collName: target, alias }, files, text); } catch (e) {
+      this.journal.add('failed', 'План раскладки картинок', { error: String(e.stack || e) });
+      return [this.msg('Не смог составить план: ' + (e.message || e), { kind: 'bad' })];
     }
-    items.sort((a, b) => a.folder.localeCompare(b.folder));
-    const plan = { id: uid(), mode: 'files', status: 'pending', warnings: [], dir, sub, collection: target, items };
-    if (loose) plan.warnings.push(`В имени ${loose === 1 ? 'файла' : 'части файлов'} не нашёл формат и цвет (жду вид «Kassel_light grey_1200x600_fr1») — положу прямо в Faces, без подпапки.`);
+    const plan = Object.assign({ id: uid(), mode: 'images', status: 'pending', root }, p);
+    if (stale) plan.warnings.unshift(stale);
     if (viaBase) plan.warnings.push(`У ${coll.name} своей папки нет — это ${viaBase} под другим названием. Кладу в папку ${viaBase}.`);
     const brandsIn = Object.keys(coll.tm || {});
     if (brandsIn.length > 1) plan.warnings.push(`У коллекции несколько брендов (${brandsIn.join(', ')}). Кладу в папку: ${found.parent}. Если нужна другая — скажите.`);
-    if (items.every((i) => i.exists)) { plan.status = 'done'; return [this.msg(`Все эти файлы уже лежат в папке ${[...new Set(items.map((i) => path.join(dir, i.folder)))].join(', ')} — копировать нечего.`)]; }
+    plan.warnings.push('Пока программа добавляет файлы, с папкой коллекции никто не работает: ни gt-files, ни люди.');
+    const good = plan.items.filter((i) => !i.error);
+    if (plan.items.some((i) => i.needColor)) this.held = { files, text, time: Date.now() };
+    if (!good.length) {
+      plan.status = 'cancelled';
+      return [this.msg('Ни одну картинку добавить не могу — вот почему:', { plan })];
+    }
     this.plans.set(plan.id, plan);
-    return [this.msg(`Понял. Вот что сделаю с картинками для ${target}:`, { plan })];
+    return [this.msg(`Понял. Вот что сделаю с картинками для ${target} — сначала проверьте «было → станет»:`, { plan })];
+  }
+
+  /** Выполнить план картинок: добавить, оптимизировать, журнал переименований, отчёт */
+  async runImages(plan, opts) {
+    const add = require('./addimages'); const fs = require('fs');
+    const tools = this.store.get('katalogTools') || 'C:\\OSPanel\\home\\gt.local\\tools\\katalog';
+    const stamp = () => { const d = new Date(); const p2 = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}`; };
+    const env = {
+      root: plan.root,
+      netRoot: this.store.get('catalogNetRoot') || '\\\\192.168.2.230\\Marketing\\Katalog_optimize',
+      // журнал для отката (gt-files → 3) и для GT_relink в InDesign — рядом с журналами gt-files
+      journal: (entries) => {
+        let dir = path.join(tools, 'звіти');
+        try { fs.mkdirSync(dir, { recursive: true }); } catch { dir = this.store.file('звіти'); fs.mkdirSync(dir, { recursive: true }); }
+        const file = path.join(dir, `журнал-gt-helper-${stamp()}.json`);
+        fs.writeFileSync(file, JSON.stringify(entries, null, 2));
+        return file;
+      },
+      // запасной путь, если увеличить не вышло: список для gt-upscale.jsx (как gt-files → 7)
+      photoshopList: (file, w, h) => { try { const f = path.join(tools, 'текстури-для-photoshop.txt'); const head = fs.existsSync(f) ? '' : '\ufeff'; fs.appendFileSync(f, head + file.replace(/\\/g, '/') + '\t' + w + '\t' + h + '\t100\n'); } catch { /* не страшно */ } },
+    };
+    let r;
+    try { r = await add.run(plan, opts || {}, env); } catch (e) {
+      this.journal.add('failed', 'Добавление картинок', { error: String(e.stack || e) });
+      return [this.msg('Ошибка: ' + (e.message || e), { kind: 'bad' })];
+    }
+    folders.reset();
+    const results = [];
+    const cnt = (k) => r.added.filter((a) => a.kind === k).length;
+    const parts = [['face', 'текстур'], ['photo', 'фото товара'], ['render', 'визуализаций'], ['live', 'живых фото']].filter(([k]) => cnt(k)).map(([k, t]) => `${t} — ${cnt(k)}`);
+    if (r.added.length) results.push({ ok: true, text: `Добавлено: ${parts.join(', ')}. Без пересжатия: служебные данные убраны, цветовой профиль оставлен, dpi записан.`, open: plan.dir });
+    if (r.renamed.length) results.push({ ok: true, text: `Переименовано — ${r.renamed.length}: ${r.renamed.join('; ')}` });
+    if (r.archived.length) results.push({ ok: null, text: `Убрано в «Архів» — ${r.archived.length}: ${r.archived.join('; ')}` });
+    for (const n of r.notes) results.push({ ok: null, text: n });
+    const bad = plan.items.filter((i) => i.error && !i.soft);
+    if (bad.length) results.push({ ok: null, text: `Не добавлял — ${bad.length}: ` + bad.map((i) => `${i.srcName} (${i.error})`).join('; ') });
+    if (r.skipped.length) results.push({ ok: null, text: `Пропущено — ${r.skipped.length}: ${r.skipped.join('; ')}` });
+    for (const f of r.failed) results.push({ ok: false, text: f });
+    if (r.journalFile) results.push({ ok: true, text: 'Журнал переименований: ' + r.journalFile, open: path.dirname(r.journalFile) });
+    if (r.failed.length) this.journal.add('failed', 'Добавление картинок', { failed: r.failed, dir: plan.dir });
+    plan.status = r.failed.length ? 'failed' : 'done';
+    const tail = '\n\nЗапустите gt-files.bat → 1 для проверки.' + (r.journal.length ? ' Были переименования — откройте каталоги в InDesign и запустите GT_relink.' : '');
+    return [this.msg((r.failed.length ? 'Сделано не всё — причины ниже. Исправьте и нажмите «Повторить»: уже сделанное не повторится.' : 'Готово.') + tail, { results, kind: r.failed.length ? 'bad' : 'ok', planUpdate: { id: plan.id, status: plan.status } })];
   }
 
   /** Новый артикул из файла выпуска → обычный план добавления (данные берём из заводского названия) */
@@ -665,6 +704,7 @@ class TileChat {
     const plan = this.plans.get(planId);
     if (!plan || !['pending', 'failed'].includes(plan.status)) return [this.msg('Этот план уже не действует. Напишите команду заново.')];
     const results = []; const backupDir = this.store.file('backups');
+    if (plan.mode === 'images') return await this.runImages(plan, opts);
     if (plan.mode === 'files') {
       const fs = require('fs');
       try { fs.mkdirSync(plan.dir, { recursive: true }); } catch (e) { /* ниже будет понятная ошибка по каждому файлу */ }
@@ -761,7 +801,7 @@ const HELP = [
   '• Показать: «что есть по 89192», «покажи картинку 89192», «покажи визуализации по Alpina Wood»',
   '• Файлы: перетащите в чат файл выпуска плитки — проверю, нет ли новых артикулов; файл упаковочных данных — сверю и обновлю упаковку. К файлу можно дописать, что сделать.',
   '• Файл характеристик: перетащите Excel в том же виде, что таблица (например, от технолога), — покажу, чем отличается, и внесу после «Выполнить». Пустые ячейки файла ничего не стирают',
-  '• Картинки: перетащите в чат и подпишите «фейсы в Kassel», «рендеры в Kassel» или «живые фото в Kassel» — скопирую в нужную папку коллекции',
+  '• Картинки: перетащите в чат и подпишите «фейсы в Kassel», «рендеры в Kassel 600x600 main», «живые фото в Kassel» или «фото товара 81258» — назову по правилам Katalog_optimize, проверю по таблице и размеру, покажу «было → станет». Малые текстуры увеличу сам (модель SwinIR, без Photoshop). Цвет по-английски можно подсказать: «81258 цвет light grey»',
   '• История выпусков: «когда выпускался 97742», «история выпусков Kassel» — собирается из файлов выпуска, которые вы перетаскиваете в чат',
   '• Записать задачу:\n  «задача: отправить файл технологу #плитка»',
   'Перед любым изменением я показываю план. Без кнопки «Выполнить» ничего не меняется. Всё, что не понял или не смог, попадает в журнал разработчику.',

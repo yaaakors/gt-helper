@@ -39,8 +39,47 @@ function scrollChat() { chatBox.scrollTop = chatBox.scrollHeight; }
 function planCard(plan) {
   const card = el('div', { class: 'card plan' });
   const choice = {}; const pick = {}; // выбор папки: куда класть коллекцию
+  const imgChoice = { yes: new Set(), skip: new Set() }; // картинки: ответы «да» и снятые галочки
   const draw = () => {
     card.textContent = '';
+    if (plan.mode === 'images') {
+      const live = plan.status === 'pending' || plan.status === 'failed';
+      const KIND = { face: 'текстура', render: 'визуализация', live: 'живое фото', photo: 'фото товара' };
+      if (plan.renames && plan.renames.length) {
+        const part = el('div', { class: 'part' }, el('h3', { text: 'Переименую (запишу в журнал для отката и GT_relink)' }));
+        for (const r of plan.renames) part.append(el('div', { class: 'note', text: `${r.from.split('\\').pop()} → ${r.to.split('\\').pop()} · ${r.why}` }));
+        card.append(part);
+      }
+      const ok = plan.items.filter((i) => !i.error); const bad = plan.items.filter((i) => i.error);
+      if (ok.length) {
+        const part = el('div', { class: 'part' }, el('h3', { text: `Добавлю — ${ok.length}` }));
+        let last = null;
+        for (const it of ok.slice(0, 60)) {
+          const where = [it.sub, it.folder].filter(Boolean).join('\\');
+          if (where !== last) { last = where; part.append(el('div', { class: 'path', text: plan.dir + (where ? '\\' + where : '') })); }
+          const box = el('div', { class: 'note' });
+          let cb = null;
+          if ((it.ask || it.optional) && live) {
+            cb = el('input', { type: 'checkbox' });
+            cb.checked = it.optional ? !imgChoice.skip.has(it.id) : imgChoice.yes.has(it.id);
+            cb.onchange = () => { if (it.optional) { if (cb.checked) imgChoice.skip.delete(it.id); else imgChoice.skip.add(it.id); } else if (cb.checked) imgChoice.yes.add(it.id); else imgChoice.yes.delete(it.id); };
+          }
+          box.append(el('label', {}, cb, el('b', { text: it.name }), `  ← ${it.srcName} · ${KIND[it.kind] || ''}`));
+          for (const w of it.why || []) box.append(el('div', { class: 'more', text: '· ' + w }));
+          for (const w of it.warn || []) box.append(el('div', { class: 'warnline', text: w }));
+          if (it.ask) box.append(el('div', { class: 'warnline', text: it.ask + (live ? ' — поставьте галочку, если да' + (it.mainSwap ? ' (без галочки добавлю без «main»)' : '') : '') }));
+          part.append(box);
+        }
+        if (ok.length > 60) part.append(el('div', { class: 'more', text: `…и ещё файлов: ${ok.length - 60}` }));
+        part.append(el('div', { class: 'note', text: 'Картинки не пересжимаю: убираю служебные данные, цветовой профиль оставляю, dpi пишу по правилам (текстуры 100, фото товара 64). Чужие файлы не перезаписываю, ничего не удаляю — заменяемое уходит в «Архів».' }));
+        card.append(part);
+      }
+      if (bad.length) {
+        const part = el('div', { class: 'part' }, el('h3', { text: `Не добавлю — ${bad.length}` }));
+        for (const it of bad) part.append(el('div', { class: it.soft ? 'note' : 'warnline', text: `${it.srcName}${it.name ? ' → ' + it.name : ''}: ${it.error}` }));
+        card.append(part);
+      }
+    } else
     if (plan.mode === 'files') {
       const part = el('div', { class: 'part' }, el('h3', { text: `Картинки — скопировать в «${plan.sub}»` }));
       let last = null;
@@ -97,7 +136,7 @@ function planCard(plan) {
     if (plan.status === 'pending' || plan.status === 'failed') {
       const run = el('button', { class: 'btn primary act', text: plan.status === 'failed' ? 'Повторить' : 'Выполнить', onclick: async () => {
         run.disabled = true; run.textContent = 'Выполняю…';
-        try { addMessages(await api.chat.execute(plan.id, { parents: choice })); } catch (e) { addMessages([{ from: 'bot', time: new Date().toISOString(), text: 'Ошибка: ' + e.message, kind: 'bad' }]); draw(); }
+        try { addMessages(await api.chat.execute(plan.id, { parents: choice, yes: [...imgChoice.yes], skip: [...imgChoice.skip] })); } catch (e) { addMessages([{ from: 'bot', time: new Date().toISOString(), text: 'Ошибка: ' + e.message, kind: 'bad' }]); draw(); }
       } });
       actions.append(run);
       if (plan.status === 'pending') actions.append(el('button', { class: 'link', text: 'Отмена', onclick: async () => addMessages(await api.chat.cancel(plan.id)) }));
