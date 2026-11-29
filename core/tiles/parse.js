@@ -62,6 +62,17 @@ function parseLocal(text, model) {
     const a = x[0];
     if (/\p{Lu}/u.test(a) && /\d/.test(a) && !/^\d+[XХ]\d+$/u.test(a) && !/^(PEI|PTV|EAN)\d*$/.test(a) && !articles.includes(a)) articles.push(a);
   }
+  // заводской код (артикул + цифра сорта: 81У580) и похожие буквы кириллицей/латиницей (81У58 = 81Y58) → артикул из характеристик
+  if (model) {
+    const K = require('./katalog'); const key = (x) => K.lat(String(x)).toUpperCase().replace(/[УY]/g, 'Y');
+    let idx = null;
+    for (let i = 0; i < articles.length; i++) {
+      const a = articles[i]; if (model.byArticle.has(a.toLowerCase())) continue;
+      if (!idx) { idx = new Map(); for (const r of model.rows) idx.set(key(r.article), r.article); }
+      const hit = idx.get(key(a)) || (/[01]$/.test(a) && a.length === (model.articleLen || 5) + 1 ? idx.get(key(a.slice(0, -1))) : null);
+      if (hit) articles[i] = hit;
+    }
+  }
   // коллекция: латинское название после слова «коллекция»
   if ((m = /кол+е[кц][цк]?\p{L}*\s+[«"“]?([A-Za-z][A-Za-z0-9'’&.-]*(?:\s+[A-Za-z(][A-Za-z0-9'’&.()-]*)*)/iu.exec(t))) f.collection = m[1].trim();
   // формат и толщина
@@ -119,7 +130,8 @@ function parseLocal(text, model) {
     else { const byEar = names.find(t.replace(/(дизайн\p{L}*|цвет\p{L}*|кол[іь]р\p{L}*|под|п[іи]д)\s*[:—-]?\s*[\p{L}'’-]+/giu, ' '), [...lab.keys()]); if (byEar) f.collection = lab.get(byEar); }
   }
   // вопрос: «что есть по ON099?», «покажи коллекцию Fjord Rock»
-  const ask = /^\s*(что|шо|покажи|показать|найди|инф|данные|расскажи|есть ли|какой|какая|какие|сколько|ск[іи]льки|где|де|як[іи]й)(?![\p{L}])|\?\s*$/iu.test(text);
+  const ask = /^\s*(что|шо|що|покажи|показать|найди|инф|данные|расскажи|есть ли|какой|какая|какие|сколько|ск[іи]льки|где|де|як[іи]й)(?![\p{L}])|\?\s*$/iu.test(text)
+    || /(?<![\p{L}])([іи]нф[оа]\p{L}*|[іи]нформац\p{L}*|данные\s+по|дан[іи]\s+по|характеристики\s+(?:по|для)|карточк\p{L}*|картк\p{L}*)(?![\p{L}])/iu.test(text);
   const hasFields = Object.keys(f).length > 0;
   const addWord = /добав|додай|додат|создай|створи|заведи|нов(ая|ую|а|у)\s+кол/iu.test(low);
   const updWord = /обнов|онов|измен|зм[іи]н|дополн|внеси|постав|укажи|вкажи|исправ|виправ/iu.test(low);
