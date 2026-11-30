@@ -271,6 +271,7 @@ class TileChat {
       if (p.format && p.type && !p.rect) warnings.push(`Ректифікат для ${p.format} не знаю — таких ещё не было. Останется пустым.`);
     }
     if (d.products.some((p) => !p.year)) warnings.push('Дата выпуска пока пустая — поставлю её, когда артикул появится в файле выпуска.');
+    for (const w of d.extraWarnings || []) warnings.push(w);
     const plan = {
       id: uid(), mode: 'add', status: 'pending', warnings: [...new Set(warnings)],
       products: d.products.map((p) => this.view(model, p)),
@@ -287,7 +288,7 @@ class TileChat {
   async handleFiles(text, files) {
     if (!source.configured(this.store)) return [this.msg('Сначала укажите в Настройках, где лежат характеристики: Excel-файл или Google Таблица.', { kind: 'warn' })];
     const model = await source.load(this.store);
-    const out = []; const releases = []; const packs = []; const other = []; const images = []; const specs = [];
+    const out = []; const releases = []; const packs = []; const other = []; const images = []; const specs = []; const classif = [];
     // архивы (ZIP, RAR): распаковать, картинки — дальше по общим правилам; папки внутри архива — подсказка (формат_цвет)
     const archives = require('./archives'); const hints = {}; const unpacked = [];
     for (const f of files.filter(archives.isArchive)) {
@@ -307,8 +308,9 @@ class TileChat {
       let grid;
       try { grid = filesLib.readGrid(f).grid; } catch (e) { out.push(this.msg(`Не смог прочитать «${name}»: ${e.message || e}`, { kind: 'bad' })); this.journal.add('failed', 'Чтение файла из чата', { name, error: String(e.message || e) }); continue; }
       const type = filesLib.detect(grid);
-      if (type === 'release') releases.push({ name, grid, date: filesLib.releaseDate(f) }); else if (type === 'pack') packs.push({ name, grid }); else if (type === 'sheet') specs.push({ name, grid, mtime: fileTime(f) }); else other.push(name);
+      if (type === 'classifier') classif.push({ name, grid }); else if (type === 'release') releases.push({ name, grid, date: filesLib.releaseDate(f) }); else if (type === 'pack') packs.push({ name, grid }); else if (type === 'sheet') specs.push({ name, grid, mtime: fileTime(f) }); else other.push(name);
     }
+    if (classif.length) out.push(...await this.fromClassifier(model, classif));
     if (releases.length) {
       let checked = 0; const fresh = new Map(); const first = new Map();
       const earlier = (a, b) => a.year * 12 + a.month < b.year * 12 + b.month;
@@ -377,7 +379,7 @@ class TileChat {
     if (images.length) out.push(...await this.planImages(model, text, images));
     if (other.length) {
       this.journal.add('not_understood', text || '(файлы без подписи)', { files: other });
-      out.push(this.msg(`${other.length === 1 ? 'Файл' : 'Файлы'} ${other.map((n) => `«${n}»`).join(', ')} принял, но работать с такими пока не умею. Сейчас понимаю файлы выпуска плитки, файл упаковочных данных, файл характеристик и картинки (раскладываю по папкам коллекции). Записал в журнал разработчику — добавят в обновлении.`));
+      out.push(this.msg(`${other.length === 1 ? 'Файл' : 'Файлы'} ${other.map((n) => `«${n}»`).join(', ')} принял, но работать с такими пока не умею. Сейчас понимаю файлы выпуска плитки, «Классификатор ресурсов» (новый товар), файл упаковочных данных, файл характеристик и картинки (раскладываю по папкам коллекции). Записал в журнал разработчику — добавят в обновлении.`));
     }
     return out;
   }
@@ -485,6 +487,43 @@ class TileChat {
     plan.status = r.failed.length ? 'failed' : 'done';
     const tail = '\n\nЗапустите gt-files.bat → 1 для проверки.' + (r.journal.length ? ' Были переименования — откройте каталоги в InDesign и запустите GT_relink.' : '');
     return [this.msg((r.failed.length ? 'Сделано не всё — причины ниже. Исправьте и нажмите «Повторить»: уже сделанное не повторится.' : 'Готово.') + tail, { results, kind: r.failed.length ? 'bad' : 'ok', planUpdate: { id: plan.id, status: plan.status } })];
+  }
+
+  /** «Классификатор ресурсов» → план добавления новых товаров; недостающее — у похожего, расхождения — в предупреждения */
+  async fromClassifier(model, files) {
+    const cl = require('./classifier'); const out = []; const fresh = []; const lines = [];
+    const L = (k) => this.label(model, k);
+    for (const f of files) {
+      const r = cl.read(f.grid, model);
+      if (!r || !r.items.length) { out.push(this.msg(`«${f.name}»: строк первого сорта не нашёл` + (r && r.skipped.length ? ` (пропущены: ${r.skipped.join(', ')})` : '') + '.', { kind: 'warn' })); continue; }
+      for (const it of r.items) {
+        const ex = model.byArticle.get(it.article.toLowerCase());
+        if (ex) {
+          const d = Object.keys(it.from).filter((k) => ex[k] && it.p[k] && ['w1', 'm2pack', 'pcs', 'packsPal', 'm2pal'].includes(k) && Math.abs(Number(String(ex[k]).replace(',', '.')) - Number(it.p[k])) > 0.011 * Number(it.p[k]));
+          lines.push(`${it.article} — уже есть в характеристиках (${ex.collection}, строка ${ex.row})` + (d.length ? '; отличается от файла: ' + d.map((k) => `${L(k)} ${ex[k]} → в файле ${it.p[k]}`).join(', ') : ''));
+          continue;
+        }
+        fresh.push(Object.assign(it, { file: f.name, skipped: r.skipped }));
+      }
+      if (r.skipped.length) lines.push(`«${f.name}»: другие сорта пропустил (${r.skipped.join(', ')})`);
+    }
+    if (lines.length) out.push(this.msg(lines.join('\n')));
+    if (!fresh.length) return out;
+    const warnings = []; const notes = [];
+    const products = fresh.map((it) => {
+      const p = Object.assign({ article: it.article }, it.p);
+      const c = cl.compare(model, p, it.from, L);
+      if (c.sim) {
+        notes.push(`${it.article}: похожий — ${c.sim.article} (${c.sim.collection}, ${c.sim.color}, ${c.sim.format}×${c.sim.thickness}; ${c.tierText})` + (c.others && c.others.length ? `, ещё похожие: ${c.others.join(', ')}` : '') + (c.filled.length ? `. У него взял: ${c.filled.map(L).join(', ')}` : ''));
+        for (const d of c.diffs) warnings.push(`${it.article} отличается от похожего — ${d}. Проверьте.`);
+      } else warnings.push(`${it.article}: похожего товара в коллекции ${p.collection || '?'} не нашёл — недостающее заполните сами.`);
+      return p;
+    });
+    warnings.push('Штрихкода EAN в файле нет — у каждого товара он свой, у похожего не беру. Внесите, когда появится.');
+    this.draft = { mode: 'add', products, source: fresh.map((x) => x.name).join('; '), extraWarnings: warnings,
+      note: `Взял из файла «${fresh[0].file}»: ${fresh.map((x) => x.code + ' → артикул ' + x.article).join(', ')} (первый сорт). ` + (notes.length ? notes.join('. ') + '. ' : '') };
+    out.push(...await this.advance());
+    return out;
   }
 
   /** Новый артикул из файла выпуска → обычный план добавления (данные берём из заводского названия) */

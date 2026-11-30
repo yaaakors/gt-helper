@@ -23,6 +23,7 @@ function readGrid(file) {
 
 /** Что это за таблица: упаковка, выпуск или незнакомая */
 function detect(grid) {
+  if (require('./classifier').isClassifier(grid)) return 'classifier'; // «Классификатор ресурсов»: новый товар из учётной системы
   const head = (grid[0] || []).map(low);
   if (head.some((h) => h.startsWith('код кол')) && head.some((h) => h.startsWith('штрих'))) return 'pack';
   // выпуск: во второй колонке коды из 6 знаков, в третьей — длинное название
