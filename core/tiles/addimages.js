@@ -164,6 +164,7 @@ class Planner {
       else if (kind === 'photo') await this.photo(f, cap, size);
       else await this.scene(f, kind, cap, size, byStem.get(K.low(K.stem(base))) || [f]);
     }
+    this.dupes();
     await this.photosFromFaces(facePlanned.filter(Boolean));
     // главная визуализация — одна на коллекцию
     const mains = this.items.filter((i) => i.kind === 'render' && !i.error && K.hasMain(i.name) && /\.(jpe?g|png)$/i.test(i.name));
@@ -330,11 +331,39 @@ class Planner {
     for (const p of it.name ? K.nameProblems(it.name) : []) it.warn.push('имя: ' + p);
   }
 
+  /** Та же картинка уже лежит в папке (или прислана дважды) — не добавляем. Сравнивается само изображение, а не имя */
+  dupes() {
+    const images = require('./images');
+    const list = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(d, e.name)); } catch { return []; } };
+    const cache = {};
+    const where = (kind) => {
+      if (cache[kind]) return cache[kind];
+      let files = [];
+      if (kind === 'photo') files = this.rootFiles.filter(K.isImg).map((f) => path.join(this.dir, f));
+      else if (kind === 'face') {
+        const fd = path.join(this.dir, this.sub.face || SUB.face);
+        for (const d of this.faceDirs) { files.push(...list(path.join(fd, d.name))); files.push(...list(path.join(fd, d.name, K.DIR.arch))); }
+      } else { const d = path.join(this.dir, this.sub[kind] || SUB[kind]); files = list(d).concat(list(path.join(d, K.DIR.arch))); }
+      return (cache[kind] = files.filter((f) => /\.(jpe?g|png|tiff?)$/i.test(f)));
+    };
+    const seen = [];
+    for (const it of this.items) {
+      if (it.error || it.action === 'fromFace' || !/\.(jpe?g|png|tiff?)$/i.test(it.src)) continue;
+      const same = images.findSame(it.src, where(it.kind));
+      if (same) { it.error = `уже есть: «${path.relative(this.dir, same)}» — та же картинка, не добавляю`; it.soft = true; it.dupe = true; continue; }
+      const twin = images.findSame(it.src, seen.filter((x) => x.kind === it.kind).map((x) => x.src));
+      if (twin) { it.error = `та же картинка, что «${path.basename(twin)}» — добавляю один раз`; it.soft = true; it.dupe = true; continue; }
+      seen.push(it);
+    }
+    // пара TIF к пропущенному JPG — тоже пропускаем
+    for (const p of this.pending || []) { const j = this.items.find((i) => i.src === p.jpg); if (j && j.dupe) p.dupe = true; }
+  }
+
   /** TIF/PSD рядом с JPG — то же имя, что у JPG */
   pairs() {
     for (const p of this.pending || []) {
       const j = this.items.find((i) => i.src === p.jpg);
-      if (!j || j.error) { this.item(p.f, p.kind, { error: 'Пропущено вместе с JPG' }); continue; }
+      if (!j || j.error) { this.item(p.f, p.kind, { error: j && j.dupe ? 'пара к картинке, которая уже есть — не добавляю' : 'Пропущено вместе с JPG', soft: !!(j && j.dupe) }); continue; }
       this.item(p.f, p.kind, { name: K.stem(j.name) + '.' + K.ext(p.f), why: ['пара к ' + j.name], pairOf: j.id, dpi: 0, action: 'copy' });
     }
   }

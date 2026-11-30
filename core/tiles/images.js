@@ -155,6 +155,43 @@ async function makePhoto(faceFile, dest, job) {
   return out.length;
 }
 
+/**
+ * «Отпечаток» картинки для поиска одинаковых: у JPEG — само изображение (после служебных блоков),
+ * поэтому файл после оптимизации (без EXIF, с другим dpi) узнаётся как тот же; у PNG/TIF — весь файл.
+ * Сначала читаем только начало файла — узнать, где начинается изображение и сколько оно весит.
+ */
+function scanInfo(file) {
+  const st = fs.statSync(file); const fd = fs.openSync(file, 'r');
+  try {
+    const head = Buffer.alloc(Math.min(st.size, 1 << 20)); fs.readSync(fd, head, 0, head.length, 0);
+    if (head[0] !== 0xff || head[1] !== 0xd8) return { off: 0, len: st.size, size: st.size };
+    let p = 2;
+    while (p + 4 <= head.length && head[p] === 0xff) {
+      const mk = head[p + 1]; if (mk === 0xff) { p++; continue; }
+      if (mk === 0xda) return { off: p, len: st.size - p, size: st.size };
+      p += 2 + head.readUInt16BE(p + 2);
+    }
+    return { off: 0, len: st.size, size: st.size };
+  } finally { fs.closeSync(fd); }
+}
+function fingerprint(file, info) {
+  const i = info || scanInfo(file);
+  const h = require('crypto').createHash('sha1'); const fd = fs.openSync(file, 'r'); const buf = Buffer.alloc(1 << 20);
+  try { let pos = i.off; for (;;) { const n = fs.readSync(fd, buf, 0, buf.length, pos); if (!n) break; h.update(buf.subarray(0, n)); pos += n; } } finally { fs.closeSync(fd); }
+  return h.digest('hex');
+}
+/** Найти среди files ту же картинку, что src (или null). Целиком читаются только файлы с тем же размером изображения */
+function findSame(src, files) {
+  let a; try { a = scanInfo(src); } catch { return null; }
+  let fa = null;
+  for (const f of files) {
+    let b; try { b = scanInfo(f); } catch { continue; }
+    if (b.len !== a.len) continue;
+    try { if (!fa) fa = fingerprint(src, a); if (fingerprint(f, b) === fa) return f; } catch { /* не прочитался — пропустим */ }
+  }
+  return null;
+}
+
 const sizeText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ');
 
-module.exports = { save, size, jpegClean, jpegIcc, jpgFromTif, photoJob, makePhoto, sizeText, DPI, available: () => !!sharp(), error: () => libError };
+module.exports = { findSame, scanInfo, save, size, jpegClean, jpegIcc, jpgFromTif, photoJob, makePhoto, sizeText, DPI, available: () => !!sharp(), error: () => libError };

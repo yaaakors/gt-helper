@@ -455,6 +455,7 @@ class TileChat {
     if (plan.items.some((i) => i.needColor)) this.held = { files, text, time: Date.now() };
     if (!good.length) {
       plan.status = 'cancelled';
+      if (plan.items.every((i) => i.dupe || i.soft)) return [this.msg('Эти картинки уже лежат в папке коллекции — добавлять нечего:', { plan })];
       return [this.msg('Ни одну картинку добавить не могу — вот почему:', { plan })];
     }
     this.plans.set(plan.id, plan);
