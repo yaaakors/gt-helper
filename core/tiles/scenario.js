@@ -384,6 +384,34 @@ class TileChat {
     return out;
   }
 
+  /** Коллекция для картинок: точное название в подписи → начало имени файла → артикул → неточная догадка по подписи.
+   *  Служебные слова («рендер», «фейсы», «добавь»…) коллекцией не считаются: «рендер» ≈ Tender — так ошибаться нельзя. */
+  collFromImages(model, text, files) {
+    const sq = (x) => sheet.norm(x).replace(/[^\p{L}\d]/gu, '');
+    const SERVICE = /(?<![\p{L}])(добав\p{L}*|додай|додати|положи|поклади|рендер\p{L}*|визуал\p{L}*|візуал\p{L}*|фейс\p{L}*|face\p{L}*|текстур\p{L}*|жив\p{L}*|фото|товар\p{L}*|плитк\p{L}*|картин\p{L}*|коллекц\p{L}*|колекц\p{L}*|для|в|у|до|и|і|та|main|ai|closeup|главн\p{L}*|головн\p{L}*|крупн\p{L}*|план)(?![\p{L}])/giu;
+    const clean = String(text || '').replace(SERVICE, ' ').replace(/\s+/g, ' ').trim();
+    const low = clean.toLowerCase();
+    const all = [...model.collections.values()];
+    let coll = null;
+    // 1. точное название в подписи
+    for (const c of all) if (sq(c.name).length >= 3 && new RegExp('(?<![\\p{L}\\d])' + names.main(c.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*') + '(?![\\p{L}\\d])', 'iu').test(low) && (!coll || c.name.length > coll.name.length)) coll = c;
+    if (coll) return coll;
+    // 2. начало имени файла («Zeta black 1200x600_CloseUp.jpg», «Kassel_grey_600x600_fr1.jpg»)
+    for (const f of files) {
+      const st = sq(path.basename(f, path.extname(f)).replace(/_/g, ' '));
+      for (const c of all) { const k = sq(names.main(c.name)); if (k.length >= 3 && st.startsWith(k) && (!coll || c.name.length > coll.name.length)) coll = c; }
+      if (coll) return coll;
+    }
+    // 3. артикул в подписи или в имени файла («… - 812580.jpg»)
+    const words = String(text || '').split(/[\s,;]+/).concat(files.map((f) => (/\s-\s*([^\s-]+)\s*$/.exec(path.basename(f, path.extname(f))) || [])[1] || ''));
+    for (const w of words) { const a = String(w).toLowerCase(); const rec = model.byArticle.get(a) || model.byArticle.get(a.slice(0, -1)); if (rec && rec.collection) return model.collections.get(sheet.norm(rec.collection)); }
+    // 4. второе название (Denver = Kassel), в том числе выведенное
+    for (const t of this.twins()) if (sq(low).includes(sq(t.name)) || files.some((f) => sq(path.basename(f)).startsWith(sq(t.name)))) return model.collections.get(sheet.norm(t.base)) || { name: t.base, tm: {} };
+    // 5. неточно — только по тому, что осталось от подписи после служебных слов (кириллицей, с опечаткой)
+    if (clean.length >= 4) { const lab = names.labels(all.map((c) => c.name)); const hit = names.find(clean, [...lab.keys()]); if (hit) return model.collections.get(sheet.norm(lab.get(hit))); }
+    return null;
+  }
+
   /** Картинки из чата → план по правилам Katalog_optimize: имена, проверки, размеры (core/tiles/addimages.js) */
   async planImages(model, text, files) {
     this.model = model;
@@ -393,20 +421,7 @@ class TileChat {
     let stale = '';
     try { model = await source.load(this.store, true); this.model = model; } catch (e) { stale = 'Не смог прочитать свежую таблицу (' + String(e.message || e).split('\n')[0] + ') — проверяю по последней прочитанной.'; }
     const kind = add.kindFromText(text) || files.map((f) => add.kindFromName(f, model)).find(Boolean);
-    // коллекция: самое длинное название из характеристик, которое есть в подписи
-    const sq = (x) => sheet.norm(x).replace(/[^\p{L}\d]/gu, '');
-    let coll = null;
-    for (const c of model.collections.values()) if (sq(c.name).length >= 3 && sq(low).includes(sq(c.name)) && (!coll || c.name.length > coll.name.length)) coll = c;
-    if (!coll) { const lab = names.labels([...model.collections.values()].map((c) => c.name)); let hit = null; for (const k of lab.keys()) if (k.length >= 4 && sq(low).includes(sq(k)) && (!hit || k.length > hit.length)) hit = k; hit = hit || names.find(text, [...lab.keys()]); if (hit) coll = model.collections.get(sheet.norm(lab.get(hit))); }
-    // по артикулу в подписи или в имени файла («… - 812580.jpg»)
-    if (!coll) {
-      const words = String(text || '').split(/[\s,;]+/).concat(files.map((f) => (/\s-\s*([^\s-]+)\s*$/.exec(path.basename(f, path.extname(f))) || [])[1] || ''));
-      for (const w of words) { const a = String(w).toLowerCase(); const rec = model.byArticle.get(a) || model.byArticle.get(a.slice(0, -1)); if (rec && rec.collection) { coll = model.collections.get(sheet.norm(rec.collection)); break; } }
-    }
-    // по имени файла («Kassel_grey_600x600_fr1.jpg»)
-    if (!coll) for (const f of files) { const st = path.basename(f).replace(/_/g, ' '); for (const c of model.collections.values()) if (sq(st).startsWith(sq(names.main(c.name))) && sq(names.main(c.name)).length >= 4 && (!coll || c.name.length > coll.name.length)) coll = c; }
-    // второе название, которого нет в характеристиках (например, выведенное) — берём основную коллекцию
-    if (!coll) for (const t of this.twins()) if (sq(low).includes(sq(t.name))) coll = model.collections.get(sheet.norm(t.base)) || { name: t.base, tm: {} };
+    const coll = this.collFromImages(model, text, files);
     if (!kind || !coll) {
       this.held = { files, text, time: Date.now() };
       const what = !kind && !coll ? 'что это за картинки и для какой коллекции' : !kind ? 'что это за картинки: фейсы (текстуры), рендеры, живые фото или фото товара' : 'для какой коллекции (в подписи не нашёл названия из характеристик)';
