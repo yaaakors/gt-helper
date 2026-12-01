@@ -72,7 +72,7 @@ function planCard(plan) {
           part.append(box);
         }
         if (ok.length > 60) part.append(el('div', { class: 'more', text: `…и ещё файлов: ${ok.length - 60}` }));
-        part.append(el('div', { class: 'note', text: 'Картинки не пересжимаю: убираю служебные данные, цветовой профиль оставляю, dpi пишу по правилам (текстуры 100, фото товара 64). Чужие файлы не перезаписываю, ничего не удаляю — заменяемое уходит в «Архів».' }));
+        part.append(el('div', { class: 'note', text: 'Картинки не пересжимаю: убираю служебные данные, цветовой профиль оставляю, dpi пишу по правилам (текстуры 100, фото товара 64). Чужие файлы не перезаписываю — заменяемое уходит в общий архив «_Архів» (временно).' }));
         card.append(part);
       }
       if (bad.length) {
@@ -542,6 +542,10 @@ async function renderSettings(data, recheck = true) {
     tile.append(pathField('sheetPath', 'Файл характеристик', 'sheet', 'Перед каждым изменением программа сохраняет копию файла в папку данных (backups).'));
   }
   tile.append(pathField('catalogRoot', 'Папка каталога', 'root', 'Корень на сети, где лежат папки коллекций. Можно вставить путь вида \\\\сервер\\папка.'));
+  const days = el('input', { type: 'number', min: '0', max: '3650', value: String(s.archiveDays === undefined ? 30 : s.archiveDays), style: 'width:6em' });
+  days.addEventListener('change', () => save({ archiveDays: Math.max(0, Number(days.value) || 0) }));
+  tile.append(el('div', { class: 'f' }, el('label', { text: 'Общий архив, дней' }), el('div', { class: 'ctl' }, days),
+    el('div', { class: 'hint', text: 'Заменённые картинки и оригиналы увеличенных текстур программа кладёт в одну папку _Архів в корне каталога (по датам, с тем же путём). Папки старше этого срока удаляет сама. 0 — не удалять.' })));
   box.append(tile);
 
   // ИИ

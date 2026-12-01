@@ -469,6 +469,7 @@ class TileChat {
     const stamp = () => { const d = new Date(); const p2 = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}`; };
     const env = {
       root: plan.root,
+      archiveDays: this.store.get('archiveDays'),
       netRoot: this.store.get('catalogNetRoot') || '\\\\192.168.2.230\\Marketing\\Katalog_optimize',
       // журнал для отката (gt-files → 3) и для GT_relink в InDesign — рядом с журналами gt-files
       journal: (entries) => {
@@ -492,7 +493,7 @@ class TileChat {
     const parts = [['face', 'текстур'], ['photo', 'фото товара'], ['render', 'визуализаций'], ['live', 'живых фото']].filter(([k]) => cnt(k)).map(([k, t]) => `${t} — ${cnt(k)}`);
     if (r.added.length) results.push({ ok: true, text: `Добавлено: ${parts.join(', ')}. Без пересжатия: служебные данные убраны, цветовой профиль оставлен, dpi записан.`, open: plan.dir });
     if (r.renamed.length) results.push({ ok: true, text: `Переименовано — ${r.renamed.length}: ${r.renamed.join('; ')}` });
-    if (r.archived.length) results.push({ ok: null, text: `Убрано в «Архів» — ${r.archived.length}: ${r.archived.join('; ')}` });
+    if (r.archived.length) results.push({ ok: null, text: `Убрано в общий архив «_Архів» (хранится ${this.store.get('archiveDays') || 30} дней) — ${r.archived.length}: ${r.archived.join('; ')}`, open: path.join(plan.root, '_Архів') });
     for (const n of r.notes) results.push({ ok: null, text: n });
     const bad = plan.items.filter((i) => i.error && !i.soft);
     if (bad.length) results.push({ ok: null, text: `Не добавлял — ${bad.length}: ` + bad.map((i) => `${i.srcName} (${i.error})`).join('; ') });

@@ -1,7 +1,7 @@
 // Добавление картинок в Katalog_optimize по правилам 29.11.2026 (ПРАВИЛА-загрузки-изображений.md).
 // Главное требование: после добавления gt-files.bat → 1 «Перевірити» по этой коллекции не находит ошибок.
 // Сначала план «было → станет» с причиной для каждого файла; меняется только после «Выполнить».
-// Чужие файлы не перезаписываются, ничего не удаляется: заменяемое уходит в «Архів» коллекции.
+// Чужие файлы не перезаписываются: заменяемое уходит в общий временный архив Katalog_optimize\_Архів\ГГГГ-ММ-ДД\<тот же путь>.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -237,7 +237,7 @@ class Planner {
       if (Math.abs(r1 - r2) / r2 > 0.05 && Math.abs(r1 - 1 / r2) / r2 > 0.05) it.warn.push(`пропорции картинки (${size.w}×${size.h}) не как у формата ${K.fmtTxt(fmt)}`);
       if (long < need) {
         const k = need / long; it.upscale = { nw: Math.round(size.w * k), nh: Math.round(size.h * k), need };
-        it.why.push(`меньше нормы ${need} px — увеличу до ${it.upscale.nw}×${it.upscale.nh} (модель SwinIR), оригинал положу в «${K.DIR.arch}» рядом`);
+        it.why.push(`меньше нормы ${need} px — увеличу до ${it.upscale.nw}×${it.upscale.nh} (модель SwinIR), оригинал положу в общий архив «${K.DIR.common}»`);
         if (k > 4) it.warn.push('текстура меньше нормы больше чем вчетверо — после увеличения проверьте на глаз');
       }
     }
@@ -265,7 +265,7 @@ class Planner {
     const it = this.item(f, 'photo', { name, why, article: rec.article, dpi: 64 });
     if (K.ext(f) === 'png') it.warn.push('фото товара лучше в JPG');
     if (old) {
-      it.ask = `Фото ${rec.article} уже есть: «${old.file}». Заменить? Старое уйдёт в «${K.DIR.arch}» коллекции`; it.replace = old.file;
+      it.ask = `Фото ${rec.article} уже есть: «${old.file}». Заменить? Старое уйдёт в общий архив «${K.DIR.common}»`; it.replace = old.file;
       if (K.low(old.file) === K.low(name)) it.sameName = true;
     }
     if (size) {
@@ -346,7 +346,7 @@ class Planner {
         const wasMain = K.hasMain(old) && !live;
         const canon = K.sceneName({ collection: this.collName, colors: cw.colors, formats: fmtOut, feat, closeUp: tags.closeUp, ai: tags.ai, others: others.map((o) => o.replace(/\s+/g, ' ').trim()), main: (tags.main || wasMain) && !live, live, ext: e });
         it.replaceScene = old; it.replaceName = canon; it.askYes = !!this.update;
-        it.ask = `Похоже, это новая версия «${old}» (${how}). Заменить? Старая уйдёт в «${K.DIR.arch}», новая встанет на её место: «${canon}»` + (wasMain && !tags.main ? ' — главной останется она' : '');
+        it.ask = `Похоже, это новая версия «${old}» (${how}). Заменить? Старая уйдёт в общий архив «${K.DIR.common}», новая встанет на её место: «${canon}»` + (wasMain && !tags.main ? ' — главной останется она' : '');
       }
     }
     if (!isPic) {
@@ -370,22 +370,30 @@ class Planner {
   dupes() {
     const images = require('./images');
     const list = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(d, e.name)); } catch { return []; } };
+    const list0 = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(e.name)).map((e) => e.name); } catch { return []; } };
     const cache = {};
+    // та же папка в общем архиве (по всем датам) — например, оригиналы увеличенных текстур
+    const common = this.root ? path.join(this.root, K.DIR.common) : null;
+    const dates = common ? list0(common) : [];
+    const inCommon = (d) => (common ? dates.flatMap((x) => list(path.join(common, x, path.relative(this.root, d)))) : []);
     const where = (kind) => {
       if (cache[kind]) return cache[kind];
       let files = [];
       if (kind === 'photo') files = this.rootFiles.filter(K.isImg).map((f) => path.join(this.dir, f));
       else if (kind === 'face') {
         const fd = path.join(this.dir, this.sub.face || SUB.face);
-        for (const d of this.faceDirs) { files.push(...list(path.join(fd, d.name))); files.push(...list(path.join(fd, d.name, K.DIR.arch))); }
-      } else { const d = path.join(this.dir, this.sub[kind] || SUB[kind]); files = list(d).concat(list(path.join(d, K.DIR.arch))); }
+        for (const d of this.faceDirs) { files.push(...list(path.join(fd, d.name))); files.push(...list(path.join(fd, d.name, K.DIR.arch))); files.push(...inCommon(path.join(fd, d.name))); }
+      } else { const d = path.join(this.dir, this.sub[kind] || SUB[kind]); files = list(d).concat(list(path.join(d, K.DIR.arch)), inCommon(d)); }
       return (cache[kind] = files.filter((f) => /\.(jpe?g|png|tiff?)$/i.test(f)));
     };
     const seen = [];
     for (const it of this.items) {
       if (it.error || it.action === 'fromFace' || !/\.(jpe?g|png|tiff?)$/i.test(it.src)) continue;
       const same = images.findSame(it.src, where(it.kind));
-      if (same) { it.error = `уже есть: «${path.relative(this.dir, same)}» — та же картинка, не добавляю`; it.soft = true; it.dupe = true; continue; }
+      if (same) {
+        const shown = path.relative(this.dir, same).startsWith('..') ? path.relative(this.root, same) : path.relative(this.dir, same);
+        it.error = `уже есть: «${shown}» — та же картинка, не добавляю`; it.soft = true; it.dupe = true; continue;
+      }
       const twin = images.findSame(it.src, seen.filter((x) => x.kind === it.kind).map((x) => x.src));
       if (twin) { it.error = `та же картинка, что «${path.basename(twin)}» — добавляю один раз`; it.soft = true; it.dupe = true; continue; }
       seen.push(it);
@@ -438,7 +446,7 @@ class Planner {
           const t = this.item(fr.file, 'photo', { action: 'fromFace', name, article: r.article, dpi: 64, job, faceItem: fr.item ? fr.item.id : null, faceRel: fr.rel ? [folder, fr.rel] : null, frame: fr.n, why: [`из текстуры ${folder}/fr${fr.n}: ${job.nw}×${job.nh}` + (job.rot ? ', повёрнута как старое фото' : '')] });
           t.srcName = `${SUB.face}/${folder}/…_fr${fr.n}`;
           if (job.skip) { t.error = job.skip; t.soft = true; continue; }
-          if (old) { t.replace = old.file; t.why.push(`заменит «${old.file}» (${osz ? osz.w + '×' + osz.h : '?'}); старое — в «${K.DIR.arch}»`); }
+          if (old) { t.replace = old.file; t.why.push(`заменит «${old.file}» (${osz ? osz.w + '×' + osz.h : '?'}); старое — в общий архив «${K.DIR.common}»`); }
           t.optional = true;
         }
         i++;
@@ -460,7 +468,7 @@ async function plan(ctx, files, text) {
   await p.build(files, text);
   p.pairs();
   if (!p.products.length) p.warnings.push(`В таблице у ${ctx.collName} нет действующих товаров` + (p.brandFolder ? ` бренда ${p.brandFolder}` : '') + ' — проверьте коллекцию');
-  if (p.goneList.length && p.items.some((i) => i.error && /выведен/.test(i.error))) p.warnings.push('Выведенные товары не добавляю; их файлы можно убрать в «Архів» коллекции');
+  if (p.goneList.length && p.items.some((i) => i.error && /выведен/.test(i.error))) p.warnings.push('Выведенные товары не добавляю; их файлы можно убрать в общий архив «_Архів»');
   return { items: p.items, renames: p.renames, mkdirs: p.mkdirs, warnings: p.warnings, dir: ctx.dir, collection: ctx.collName };
 }
 
@@ -476,12 +484,29 @@ function safeRename(from, to) {
   if (K.low(from) !== K.low(to) && fs.existsSync(to)) throw new Error('имя занято: ' + path.basename(to));
   if (K.low(from) === K.low(to)) { const tmp = to + '.~gt' + Math.floor(Math.random() * 9000 + 1000); fs.renameSync(from, tmp); fs.renameSync(tmp, to); } else fs.renameSync(from, to);
 }
-/** Убрать файл в «Архів» рядом (имя занято — _1, _2) */
-function toArchive(file) {
-  const arch = path.join(path.dirname(file), K.DIR.arch); fs.mkdirSync(arch, { recursive: true });
-  let to = path.join(arch, path.basename(file)); let i = 1;
-  while (fs.existsSync(to)) { to = path.join(arch, K.stem(path.basename(file)) + '_' + i + '.' + K.ext(file)); i++; }
-  fs.renameSync(file, to); return to;
+/** Сегодняшняя папка общего архива: Katalog_optimize\_Архів\ГГГГ-ММ-ДД */
+function archDay(root) { const d = new Date(); const p2 = (n) => String(n).padStart(2, '0'); return path.join(root, K.DIR.common, `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`); }
+/** Куда в общем архиве ляжет файл: тот же путь от корня каталога (имя занято — _1, _2) */
+function archPath(file, root) {
+  const rel = path.relative(root, file);
+  let to = path.join(archDay(root), rel); let i = 1;
+  while (fs.existsSync(to)) { to = path.join(archDay(root), path.dirname(rel), K.stem(path.basename(file)) + '_' + i + '.' + K.ext(file)); i++; }
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  return to;
+}
+/** Убрать файл в общий архив (перенос, не копия) */
+function toArchive(file, root) { const to = archPath(file, root); fs.renameSync(file, to); return to; }
+/** Удалить из общего архива папки дат старше days дней (0 — не удалять) */
+function cleanArchive(root, days) {
+  if (!days || days <= 0) return 0;
+  const base = path.join(root, K.DIR.common); let n = 0;
+  let list = []; try { list = fs.readdirSync(base); } catch { return 0; }
+  const limit = Date.now() - days * 86400000;
+  for (const d of list) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d); if (!m) continue;
+    if (new Date(+m[1], +m[2] - 1, +m[3]).getTime() < limit) { try { fs.rmSync(path.join(base, d), { recursive: true, force: true }); n++; } catch { /* занято — в другой раз */ } }
+  }
+  return n;
 }
 
 /**
@@ -492,6 +517,8 @@ async function run(planObj, opts, env) {
   const images = require('./images'); const upscale = require('./upscale');
   const yes = new Set((opts && opts.yes) || []); const skip = new Set((opts && opts.skip) || []);
   const res = { added: [], renamed: [], skipped: [], failed: [], archived: [], journal: [], made: [], notes: [] };
+  const cleaned = cleanArchive(env.root, env.archiveDays === undefined ? 30 : Number(env.archiveDays));
+  if (cleaned) res.notes.push(`Общий архив «${K.DIR.common}»: удалил папки старше ${env.archiveDays === undefined ? 30 : env.archiveDays} дней — ${cleaned}`);
   const J = (from, to, made) => res.journal.push({ from: netPath(from, env.root, env.netRoot), to: netPath(to, env.root, env.netRoot), made: (made || []).map((m) => netPath(m, env.root, env.netRoot)) });
   const mk = (d) => { const made = []; let cur = d; const chain = []; while (!fs.existsSync(cur)) { chain.unshift(cur); cur = path.dirname(cur); } for (const c of chain) { fs.mkdirSync(c); made.push(c); res.made.push(c); } return made; };
   // 1. служебные папки: правильные названия
@@ -532,8 +559,8 @@ async function run(planObj, opts, env) {
         // новая версия рендера/живого фото: старую (и её TIF/PSD) — в «Архів»; для InDesign — журнал старое имя → новое
         const oldAbs = path.join(dir, it.replaceScene);
         if (fs.existsSync(oldAbs)) {
-          for (const sib of fs.readdirSync(dir)) if (sib !== it.replaceScene && K.low(K.stem(sib)) === K.low(K.stem(it.replaceScene)) && /\.(tiff?|psd)$/i.test(sib)) { toArchive(path.join(dir, sib)); res.archived.push(`${sib} → ${K.DIR.arch}`); }
-          toArchive(oldAbs); res.archived.push(`${it.replaceScene} → ${K.DIR.arch} (заменён новой версией)`);
+          for (const sib of fs.readdirSync(dir)) if (sib !== it.replaceScene && K.low(K.stem(sib)) === K.low(K.stem(it.replaceScene)) && /\.(tiff?|psd)$/i.test(sib)) { toArchive(path.join(dir, sib), env.root); res.archived.push(`${sib} → ${K.DIR.common}`); }
+          toArchive(oldAbs, env.root); res.archived.push(`${it.replaceScene} → ${K.DIR.common} (заменён новой версией)`);
           if (K.low(it.replaceScene) !== K.low(name)) J(oldAbs, path.join(dir, name));
         }
       }
@@ -549,10 +576,8 @@ async function run(planObj, opts, env) {
         fs.copyFileSync(it.src, path.join(dir, it.tifName), fs.constants.COPYFILE_EXCL);
         await images.jpgFromTif(it.src, out);
       } else if (it.upscale) {
-        // текстура меньше нормы: оригинал (очищенный) — в «Архів» рядом, увеличенная — на место
-        const arch = path.join(dir, K.DIR.arch); fs.mkdirSync(arch, { recursive: true });
-        const keep = path.join(arch, name);
-        if (fs.existsSync(keep)) throw new Error(`в «${K.DIR.arch}» уже есть ${name}`);
+        // текстура меньше нормы: оригинал (очищенный) — в общий архив, увеличенная — на место
+        const keep = archPath(dest, env.root);
         await images.save(it.src, keep, 'face');
         try {
           const u = await upscale.upscale(it.src, out, it.upscale.nw, it.upscale.nh, env.progress && ((f) => env.progress(`увеличиваю ${name}: ${Math.round(f * 100)}%`)));
@@ -569,7 +594,7 @@ async function run(planObj, opts, env) {
         if (r.warn) res.notes.push(`${name}: ${r.note}`);
       }
       if (out !== dest) {
-        toArchive(oldAbs); res.archived.push(`${it.replace} → ${K.DIR.arch}`);
+        toArchive(oldAbs, env.root); res.archived.push(`${it.replace} → ${K.DIR.common}`);
         if (K.low(it.replace) !== K.low(name)) J(oldAbs, dest);
         if (fs.existsSync(dest)) { fs.unlinkSync(out); throw new Error('файл с таким именем уже есть — не перезаписываю'); }
         fs.renameSync(out, dest);
@@ -585,4 +610,4 @@ async function run(planObj, opts, env) {
   return res;
 }
 
-module.exports = { plan, run, kindFromText, kindFromName, readCaption, netPath, KIND_RU };
+module.exports = { cleanArchive, archPath, plan, run, kindFromText, kindFromName, readCaption, netPath, KIND_RU };
