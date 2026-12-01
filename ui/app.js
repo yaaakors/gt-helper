@@ -39,7 +39,7 @@ function scrollChat() { chatBox.scrollTop = chatBox.scrollHeight; }
 function planCard(plan) {
   const card = el('div', { class: 'card plan' });
   const choice = {}; const pick = {}; // выбор папки: куда класть коллекцию
-  const imgChoice = { yes: new Set(), skip: new Set() }; // картинки: ответы «да» и снятые галочки
+  const imgChoice = { yes: new Set(), skip: new Set(), seen: new Set() }; // картинки: ответы «да» и снятые галочки
   const draw = () => {
     card.textContent = '';
     if (plan.mode === 'images') {
@@ -61,13 +61,14 @@ function planCard(plan) {
           let cb = null;
           if ((it.ask || it.optional) && live) {
             cb = el('input', { type: 'checkbox' });
+            if (it.askYes && !imgChoice.seen.has(it.id)) { imgChoice.seen.add(it.id); imgChoice.yes.add(it.id); } // «обнови» — замена отмечена сразу
             cb.checked = it.optional ? !imgChoice.skip.has(it.id) : imgChoice.yes.has(it.id);
             cb.onchange = () => { if (it.optional) { if (cb.checked) imgChoice.skip.delete(it.id); else imgChoice.skip.add(it.id); } else if (cb.checked) imgChoice.yes.add(it.id); else imgChoice.yes.delete(it.id); };
           }
           box.append(el('label', {}, cb, el('b', { text: it.name }), `  ← ${it.srcName} · ${KIND[it.kind] || ''}`));
           for (const w of it.why || []) box.append(el('div', { class: 'more', text: '· ' + w }));
           for (const w of it.warn || []) box.append(el('div', { class: 'warnline', text: w }));
-          if (it.ask) box.append(el('div', { class: 'warnline', text: it.ask + (live ? ' — поставьте галочку, если да' + (it.mainSwap ? ' (без галочки добавлю без «main»)' : '') : '') }));
+          if (it.ask) box.append(el('div', { class: 'warnline', text: it.ask + (live ? (it.askYes ? ' — галочка уже стоит; снимите, если не надо' : ' — поставьте галочку, если да') + (it.mainSwap ? ' (без галочки добавлю без «main»)' : it.replaceScene ? ' (без галочки добавлю рядом как новую)' : '') : '') }));
           part.append(box);
         }
         if (ok.length > 60) part.append(el('div', { class: 'more', text: `…и ещё файлов: ${ok.length - 60}` }));

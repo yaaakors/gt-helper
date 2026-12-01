@@ -192,6 +192,25 @@ function findSame(src, files) {
   return null;
 }
 
+/**
+ * Похожи ли картинки на глаз: те же пропорции и почти та же уменьшенная копия (новая версия того же рендера —
+ * другой свет, другая раскладка — даёт разницу около 8 из 255; разные сцены — обычно больше 25).
+ */
+const thumbs = new Map();
+async function thumb(file) {
+  if (thumbs.has(file)) return thumbs.get(file);
+  const S = sharp(); if (!S) return null;
+  let t = null;
+  try { const m = await S(file, { failOn: 'none' }).metadata(); const px = await S(file, { failOn: 'none' }).rotate().resize(64, 48, { fit: 'fill' }).greyscale().raw().toBuffer(); t = { ratio: m.width / m.height, px }; } catch { t = null; }
+  thumbs.set(file, t); return t;
+}
+async function looksLike(a, b, limit) {
+  const x = await thumb(a); const y = await thumb(b); if (!x || !y) return false;
+  if (Math.abs(x.ratio - y.ratio) / y.ratio > 0.02) return false;
+  let d = 0; for (let i = 0; i < x.px.length; i++) d += Math.abs(x.px[i] - y.px[i]);
+  return d / x.px.length <= (limit || 14);
+}
+
 const sizeText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ');
 
-module.exports = { findSame, scanInfo, save, size, jpegClean, jpegIcc, jpgFromTif, photoJob, makePhoto, sizeText, DPI, available: () => !!sharp(), error: () => libError };
+module.exports = { looksLike, findSame, scanInfo, save, size, jpegClean, jpegIcc, jpgFromTif, photoJob, makePhoto, sizeText, DPI, available: () => !!sharp(), error: () => libError };

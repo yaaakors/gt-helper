@@ -148,6 +148,7 @@ class Planner {
   async build(files, text) {
     const images = require('./images');
     const kindAll = kindFromText(text);
+    this.update = /обнов|замен|замін|оновл|нов(?:ая|ую|а|у)\s+верс|переза/i.test(String(text || ''));
     const cap = readCaption(text, this.model, this.collName);
     // пары TIF/PSD + JPG с одинаковым именем — один и тот же рендер
     const byStem = new Map(); for (const f of files) { const s = K.low(K.stem(path.basename(f))); byStem.set(s, (byStem.get(s) || []).concat(f)); }
@@ -278,6 +279,21 @@ class Planner {
     if (!this.photos.has(rec.article)) this.photos.set(rec.article, { file: name, words: color.split(' '), fmt: pf });
   }
 
+  /** Описание рендера/живого фото по имени файла — без «main», номера _1 и регистра: «то же самое, как ни записано» */
+  sceneKey(file) {
+    let st = K.fixMixed(K.stem(path.basename(file))).replace(/(?<!\d)(\d{2,4})_(\d{2,4})(?![\dxх×])/u, '$1x$2');
+    const others = []; st = st.replace(/\(([^()]*)\)/g, (m, x) => { for (const it of x.split(/\s*,\s*/)) if (it.trim()) others.push(K.squash(it)); return ' '; });
+    const cut = K.cutCollection(st.replace(/_/g, ' '), this.collName) || (this.alias || []).map((a) => K.cutCollection(st.replace(/_/g, ' '), a)).find(Boolean);
+    if (!cut) return null;
+    let rest = K.cmToMm(cut[0], this.collFmts); const fmts = K.allFmts(rest); for (const x of fmts) rest = rest.replace(x.raw, ' ');
+    const closeUp = /close\s*_?up|closeup|clodeup|closup|closeap/i.test(rest); const ai = /(?:^|[\s_])ai(?=[\s_]|$)/i.test(rest);
+    const ws = K.words(rest).filter((w) => !['main', 'ai', 'CloseUp', 'close', 'up', 'копия', 'копія', 'copy'].includes(w) && !/^(?:fr)?\d{1,3}$/.test(w) && !K.SCENE.includes(w));
+    return this.keyOf(this.colorsIn(ws.filter((w) => !K.FEATURES.includes(w))).colors, fmts, ws.filter((w) => K.FEATURES.includes(w)), closeUp, ai, others);
+  }
+  keyOf(colors, fmts, feat, closeUp, ai, others) {
+    return [colors.map((c) => c.split(' ').sort().join(' ')).sort().join(','), [...new Set(fmts.map(K.fmtKey))].sort().join(','), [...new Set(feat)].sort().join(','), closeUp ? 'C' : '', ai ? 'A' : '', others.map(K.squash).sort().join(',')].join('|');
+  }
+
   // ---------- рендер / живое фото ----------
   async scene(f, kind, cap, size, pair) {
     const base = path.basename(f); const e = K.ext(base); const live = kind === 'live';
@@ -314,13 +330,32 @@ class Planner {
     const fr = this.free(dirAbs, name0, existing.filter((x) => K.isImg(x) || ['tif', 'tiff', 'psd'].includes(K.ext(x))).map((x) => K.stem(x) + '.' + (isPic ? K.ext(name0) : 'jpg')));
     if (fr.numbered) why.push('такое имя уже есть — добавил номер');
     const it = this.item(f, kind, { name: fr.name, why, warn, dpi: 0 });
+    // новая версия уже лежащей картинки: то же описание (как бы ни было записано имя) или очень похожая картинка
+    if (isPic) {
+      const images = require('./images');
+      const key = this.keyOf(cw.colors, fmtOut, feat, tags.closeUp, tags.ai, others);
+      const pics = existing.filter((x) => /\.(jpe?g|png)$/i.test(x));
+      const sameDesc = pics.filter((x) => this.sceneKey(x) === key);
+      let old = null; let how = '';
+      for (const x of sameDesc) if (await images.looksLike(f, path.join(dirAbs, x))) { old = x; how = 'то же описание и очень похожая картинка'; break; }
+      if (!old && this.update) {
+        if (sameDesc.length === 1) { old = sameDesc[0]; how = 'то же описание'; }
+        else for (const x of pics) if (await images.looksLike(f, path.join(dirAbs, x))) { old = x; how = 'очень похожая картинка'; break; }
+      }
+      if (old && !this.items.some((o) => o.replaceScene === old)) {
+        const wasMain = K.hasMain(old) && !live;
+        const canon = K.sceneName({ collection: this.collName, colors: cw.colors, formats: fmtOut, feat, closeUp: tags.closeUp, ai: tags.ai, others: others.map((o) => o.replace(/\s+/g, ' ').trim()), main: (tags.main || wasMain) && !live, live, ext: e });
+        it.replaceScene = old; it.replaceName = canon; it.askYes = !!this.update;
+        it.ask = `Похоже, это новая версия «${old}» (${how}). Заменить? Старая уйдёт в «${K.DIR.arch}», новая встанет на её место: «${canon}»` + (wasMain && !tags.main ? ' — главной останется она' : '');
+      }
+    }
     if (!isPic) {
       if (e === 'psd') { it.error = 'PSD без JPG с тем же именем — сайт его не увидит. Приложите JPG вместе с PSD'; return; }
       it.action = 'tif'; it.tifName = K.stem(fr.name) + '.' + e; // TIF кладём как есть + делаем JPG с тем же именем
       if (size && size.pages > 1) it.warn.push('в TIF несколько слоёв/страниц — лучше сохранить без слоёв');
       it.why.push('сделаю рядом JPG с тем же именем (максимальное качество) — сайт берёт только JPG');
     }
-    if (tags.main && !live) {
+    if (tags.main && !live && !it.replaceScene) {
       const curMain = this.renderFiles.filter((x) => K.hasMain(x));
       if (curMain.length) {
         it.ask = `Главная визуализация уже есть: «${curMain.join('», «')}». Сделать главной новую? Тогда у старой «main» уберу (переименую)`;
@@ -472,6 +507,9 @@ async function run(planObj, opts, env) {
     if (it.optional && skip.has(it.id)) { res.skipped.push(`${it.name}: не выбрано`); continue; }
     if (it.pairOf && !(byId.get(it.pairOf) || {}).done) { res.skipped.push(`${it.name}: пропущено вместе с JPG`); continue; }
     let name = it.name;
+    if (it.pairOf) { const j = byId.get(it.pairOf); if (j && j.finalName) name = K.stem(j.finalName) + '.' + K.ext(it.name); }
+    if (it.replaceScene && yes.has(it.id)) name = it.replaceName;
+    if (it.ask && !yes.has(it.id) && it.replaceScene) { /* не заменять — добавить рядом под своим именем */ } else
     if (it.ask && !yes.has(it.id)) {
       if (it.mainSwap) name = it.mainAlt; // главной не делаем — добавляем без «main»
       else { res.skipped.push(`${it.srcName}: ${it.ask.split('?')[0]} — не подтверждено`); continue; }
@@ -488,6 +526,15 @@ async function run(planObj, opts, env) {
           safeRename(from, to); J(from, to); res.renamed.push(`${m} → ${path.basename(to)} (снял «main»)`);
           // пара TIF/PSD — так же
           for (const sib of fs.readdirSync(dir)) if (sib !== m && K.stem(sib) === K.stem(m) && !K.isImg(sib)) { const f2 = path.join(dir, sib); const t2 = path.join(dir, K.stem(path.basename(to)) + '.' + K.ext(sib)); if (!fs.existsSync(t2)) { safeRename(f2, t2); J(f2, t2); } }
+        }
+      }
+      if (it.replaceScene && yes.has(it.id)) {
+        // новая версия рендера/живого фото: старую (и её TIF/PSD) — в «Архів»; для InDesign — журнал старое имя → новое
+        const oldAbs = path.join(dir, it.replaceScene);
+        if (fs.existsSync(oldAbs)) {
+          for (const sib of fs.readdirSync(dir)) if (sib !== it.replaceScene && K.low(K.stem(sib)) === K.low(K.stem(it.replaceScene)) && /\.(tiff?|psd)$/i.test(sib)) { toArchive(path.join(dir, sib)); res.archived.push(`${sib} → ${K.DIR.arch}`); }
+          toArchive(oldAbs); res.archived.push(`${it.replaceScene} → ${K.DIR.arch} (заменён новой версией)`);
+          if (K.low(it.replaceScene) !== K.low(name)) J(oldAbs, path.join(dir, name));
         }
       }
       // заменяемый файл с тем же именем: сначала делаем новый во временное имя, потом старый — в «Архів»
@@ -528,7 +575,7 @@ async function run(planObj, opts, env) {
         fs.renameSync(out, dest);
       }
       if (!fs.existsSync(dest) || !fs.statSync(dest).size) throw new Error('файл в папке не появился');
-      it.done = true; it.destPath = dest; void made;
+      it.done = true; it.destPath = dest; it.finalName = name; void made;
       res.added.push({ kind: it.kind, name, dir });
     } catch (e) {
       res.failed.push(`${name}: ${String(e.message || e).split('\n')[0]}`);
