@@ -8,7 +8,7 @@ const DIR = { renders: 'Рендери', faces: 'Faces', live: 'Живі фот�
 // а не в «Архів» рядом с каждым файлом. Папка временная: старше N дней (настройка, по умолчанию 30) удаляется.
 const SUBDIRS = [DIR.faces, DIR.renders, DIR.live];
 // не трогать и не заходить — на любом уровне, без учёта регистра
-const IGNORE_DIRS = ['bump', 'архив', 'архів', '_архів', 'визуализации по квартирам', 'классификация готовой продукции и параметры качества',
+const IGNORE_DIRS = ['bump', 'архив', 'архів', '_архів', 'файли', 'файлы', 'визуализации по квартирам', 'классификация готовой продукции и параметры качества',
   'параметры износостойкости и скольжения', 'протоколы испытаний', '_старі фото'];
 const SKIP_DIRS = ['рельєф', 'рельєфи', 'рельеф', 'рельефы', 'relief', 'reliefs']; // не коллекции
 const SUBDIR_FIX = {
@@ -20,17 +20,20 @@ const WORD_FIX = {
   gery: 'grey', gray: 'grey', grei: 'grey', biege: 'beige', bege: 'beige',
   antracite: 'anthracite', anthracit: 'anthracite', antrracite: 'anthracite', antracit: 'anthracite',
   carwing: 'carving', karving: 'carving', flat: 'plane', plain: 'plane',
-  lappatto: 'lappato', lapatto: 'lappato', lapato: 'lappato', matt: 'mat', matte: 'mat',
+  lappatto: 'lappato', lapatto: 'lappato', lapato: 'lappato', mat: 'matt', matte: 'matt', mate: 'matt', semimatt: 'semimat', semimatte: 'semimat', semimate: 'semimat',
   mokka: 'moka', mocca: 'moka', tobaco: 'tobacco', terazzo: 'terrazzo', terraco: 'terrazzo',
   lightgrey: 'light grey', darkgrey: 'dark grey', lightbeige: 'light beige', darkbeige: 'dark beige', lightbrown: 'light brown', darkbrown: 'dark brown', greybeige: 'grey beige',
   closeup: 'CloseUp', clodeup: 'CloseUp', closup: 'CloseUp', closeap: 'CloseUp',
   render: '', rend: '',
 };
-const FEATURES = ['glossy', 'mat', 'carving', 'lappato', 'sugar', 'satin', 'polished', 'semimat', 'relief', 'highglossy', 'doublecarving', 'shape', 'glimmerstone', 'opalstone', 'plane'];
-const FEATURE_PHRASES = { 'high glossy': 'highglossy', 'double carving': 'doublecarving', 'glimmer stone': 'glimmerstone', 'opal stone': 'opalstone' };
+const FEATURES = ['glossy', 'matt', 'carving', 'carvingmat', 'carvingglossy', 'lappato', 'sugar', 'satin', 'polished', 'semimat', 'relief', 'highglossy', 'doublecarving', 'shape', 'glimmerstone', 'opalstone', 'plane'];
+// «carving matt», «carving glossy», «semi matt» — так пишем (решение Вита 30.11.2026); первая фраза для слова — как пишем, остальные — как пишут руками
+const FEATURE_PHRASES = { 'high glossy': 'highglossy', 'double carving': 'doublecarving', 'glimmer stone': 'glimmerstone', 'opal stone': 'opalstone',
+  'carving matt': 'carvingmat', 'matt carving': 'carvingmat', 'semi matt': 'semimat', 'carving glossy': 'carvingglossy', 'glossy carving': 'carvingglossy' };
+const SURFACE_VALUES = ['highglossy', 'doublecarving', 'polished', 'glossy', 'carving', 'lappato', 'sugar', 'satin', 'semimat', 'matt', 'shape', 'glimmerstone', 'opalstone', 'carvingmat', 'carvingglossy'];
 const SURFACE_FEATURE = [
-  ['високоглянцев', 'highglossy'], ['подвійний карвінг', 'doublecarving'], ['полірован', 'polished'], ['shape', 'shape'], ['glimmer stone', 'glimmerstone'], ['opal stone', 'opalstone'],
-  ['глянцев', 'glossy'], ['карвінг', 'carving'], ['лаппатов', 'lappato'], ['цукров', 'sugar'], ['сатинов', 'satin'], ['напівматов', 'semimat'], ['матов', 'mat'],
+  ['високоглянцев', 'highglossy'], ['подвійний карвінг', 'doublecarving'], ['матовий карвінг', 'carvingmat'], ['глянцевий карвінг', 'carvingglossy'], ['полірован', 'polished'], ['shape', 'shape'], ['glimmer stone', 'glimmerstone'], ['opal stone', 'opalstone'],
+  ['глянцев', 'glossy'], ['карвінг', 'carving'], ['лаппатов', 'lappato'], ['цукров', 'sugar'], ['сатинов', 'satin'], ['напівматов', 'semimat'], ['матов', 'matt'],
 ];
 const COLOR_WORDS = ['white', 'black', 'grey', 'gray', 'beige', 'brown', 'ivory', 'cream', 'light', 'dark', 'green', 'blue', 'pink', 'orange',
   'tobacco', 'taupe', 'bianco', 'anthracite', 'graphite', 'sand', 'moka', 'pearl', 'crema', 'red', 'yellow', 'gold', 'silver', 'nero', 'nut', 'honey'];
@@ -39,6 +42,7 @@ const IMG = ['jpg', 'jpeg', 'png'];
 const VIDEO = ['mp4', 'mov', 'avi', 'mkv', 'wmv', 'm4v', 'webm'];
 // нормы размера (решение Вита 23.11.2026): пикселей на 1 мм плитки по длинной стороне
 const FACE_DPI = 100; const FACE_MIN = 2400; const PHOTO_PXMM = 2.5; const PHOTO_MIN = 1500; const PHOTO_DPI = 64;
+const FILE_DPI = 72; // плотность, которую пишем во ВСЕ JPG (решение Вита 01.12.2026; печать — из TIF 300 dpi). FACE_DPI и PHOTO_DPI — только для расчёта нормы
 
 const LAT = { 'х': 'x', 'Х': 'X', 'с': 'c', 'С': 'C', 'о': 'o', 'О': 'O', 'а': 'a', 'А': 'A', 'е': 'e', 'Е': 'E', 'р': 'p', 'Р': 'P', 'і': 'i', 'І': 'I', 'к': 'k', 'К': 'K', 'м': 'm', 'М': 'M',
   'т': 't', 'Т': 'T', 'н': 'h', 'Н': 'H', 'в': 'b', 'В': 'B', 'у': 'y', 'У': 'Y', '×': 'x', '–': '-', '—': '-', ' ': ' ' };
@@ -80,6 +84,7 @@ const photoNorm = (fmt) => normLong(fmt, PHOTO_PXMM, PHOTO_MIN);
 /** Слова описания: латиница, маленькие, с исправлениями опечаток */
 function words(s) {
   let t = low(s).replace(/[_\-,.+!?#№'"]+/gu, ' ');
+  t = t.replace(/\bsemi\s*mat(?:t|te|e)?\b/gu, 'semimat').replace(/\bmat(?:t|te|e)?\b/gu, 'matt'); // mat, matte, mate → matt; semi mat → semi matt
   for (const [ph, tok] of Object.entries(FEATURE_PHRASES)) t = t.replace(new RegExp('\\b' + ph.replace(' ', '\\s+') + '\\b', 'gu'), tok);
   const out = [];
   for (let w of t.trim().split(/\s+/)) {
@@ -165,8 +170,9 @@ function featuresOf(rec) {
   for (const [k, v] of SURFACE_FEATURE) if (surf.includes(k)) f.add(v);
   if (f.has('highglossy')) f.delete('glossy');
   if (f.has('doublecarving')) f.delete('carving');
-  for (const x of ['carving', 'sugar', 'semimat', 'doublecarving']) if (f.has(x)) f.delete('mat');
-  f.delete('mat'); // обычную матовую поверхность не пишем
+  if (f.has('carvingmat') || f.has('carvingglossy')) { f.delete('carving'); f.delete('matt'); f.delete('glossy'); }
+  for (const x of ['carving', 'sugar', 'semimat', 'doublecarving']) if (f.has(x)) f.delete('matt');
+  f.delete('matt'); // обычную матовую поверхность не пишем (решение Вита 01.12.2026)
   return [...f];
 }
 /** Формат товара с толщиной: {w,h,t,txt} */
@@ -180,6 +186,33 @@ const fmtTxt = (f, withT) => (f ? f.w + 'x' + f.h + (withT && f.t ? 'x' + f.t : 
 function gradeDigit(rec) { const t = String(rec && rec.type || ''); return /кераміч|керамич/i.test(t) ? '1' : '0'; }
 /** «plane» для Metrotiles / The Wall без рельефа */
 const planeColl = (name) => /^(metrotiles|thewall)$/.test(squash(collMain(name)));
+
+/** Поверхность для имени, общая для всех товаров (без обычной матовой); разная — [] */
+function surfOf(recs) {
+  let res = null;
+  for (const r of recs) { const f = featuresOf(r).filter((x) => SURFACE_VALUES.includes(x) && x !== 'matt').sort(); if (res === null) res = f; else if (res.join() !== f.join()) return []; }
+  return res || [];
+}
+/** Карвинг товаров: carvingmat / carvingglossy, если у всех с карвингом он одинаковый; иначе '' */
+function carvingOf(recs) {
+  const k = new Set(); for (const r of recs) for (const f of featuresOf(r)) if (['carving', 'carvingmat', 'carvingglossy'].includes(f)) k.add(f);
+  return k.size === 1 && !k.has('carving') ? [...k][0] : '';
+}
+/** Особенности из имени, приведённые к правилам: просто «carving» → carving matt / glossy, как у товаров; лишнее убираем */
+function normFeat(feat, recs) {
+  const f = new Set(feat);
+  if (f.has('carving') && recs && recs.length) { const c = carvingOf(recs); if (c) { f.delete('carving'); f.add(c); } }
+  if (f.has('carvingmat') || f.has('carvingglossy')) { f.delete('carving'); f.delete('matt'); f.delete('glossy'); }
+  if (f.has('highglossy')) f.delete('glossy');
+  if (f.has('doublecarving')) f.delete('carving');
+  f.delete('matt');
+  return [...f];
+}
+/** Начинается ли текст с названия коллекции; короткие (Duo, Joy) — только целым первым словом (решение Вита 01.12.2026) */
+function startsColl(text, name) {
+  const sq = squash(name); if (sq.length >= 4) return squash(text).startsWith(sq);
+  return sq.length >= 2 && squash(String(text).trim().split(/[\s,_]+/)[0] || '') === sq;
+}
 
 // ---------- имена ----------
 /** Фото товара: «Колекція колір формат×товщина [особливість] - АРТИКУЛ.jpg» */
@@ -198,6 +231,9 @@ function faceFile(coll, fmt, color, feat, n, e) {
   const c = ws1([color, (feat || []).filter((x) => x !== 'plane').map(showFeat).join(' ')].filter(Boolean).join(' '));
   return collMain(coll) + '_' + c + '_' + fmtTxt(fmt) + '_fr' + Number(n) + '.' + (e === 'jpeg' || !e ? 'jpg' : e);
 }
+/** Карты карвинга (только для визуализаций): папка «600x600_carving_mask», файл «Колекція_carving_mask_600x600_frN.jpg» */
+const maskFolder = (fmt) => fmtTxt(fmt) + '_carving_mask';
+const maskFile = (coll, fmt, n, e) => collMain(coll) + '_carving_mask_' + fmtTxt(fmt) + '_fr' + Number(n) + '.' + (e === 'jpeg' || !e ? 'jpg' : e);
 /** Рендер: «Колекція колір формат [особливість] [CloseUp] [AI] [(інші колекції)] [main].jpg»; живое фото — без тегов */
 function sceneName(o) {
   const parts = [collMain(o.collection)];
@@ -241,9 +277,9 @@ function nameProblems(name, opts) {
 
 module.exports = {
   DIR, SUBDIRS, IGNORE_DIRS, SKIP_DIRS, SUBDIR_FIX, WORD_FIX, FEATURES, COLOR_WORDS, SCENE, IMG, VIDEO,
-  FACE_DPI, FACE_MIN, PHOTO_PXMM, PHOTO_MIN, PHOTO_DPI,
+  FACE_DPI, FACE_MIN, PHOTO_PXMM, PHOTO_MIN, PHOTO_DPI, FILE_DPI, SURFACE_VALUES, surfOf, carvingOf, normFeat, startsColl,
   lat, low, squash, ext, stem, isImg, findFmt, allFmts, sameFmt, fmtKey, fmtTxt, normLong, faceNorm, photoNorm,
   words, showFeat, fixKeepSep, splitGlued, colorText, cutCollection, cmToMm, lev,
   brandOf, collKeys, collMain, gone, mono, reliefDecor, featuresOf, productFmt, gradeDigit, planeColl,
-  productPhotoName, faceFolder, faceFile, sceneName, hasMain, noMain, parseProductPhoto, fixMixed, nameProblems,
+  productPhotoName, faceFolder, faceFile, maskFolder, maskFile, sceneName, hasMain, noMain, parseProductPhoto, fixMixed, nameProblems,
 };

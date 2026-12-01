@@ -34,11 +34,18 @@ function kindFromName(file, model) {
   const st = K.stem(path.basename(file));
   if (/(?:^|[_\s])fr\s*0*\d{1,2}$/i.test(st)) return 'face';
   const m = /\s-\s*([^\s-]+)\s*$/.exec(st);
-  if (m) { const a = K.lat(m[1]).toLowerCase(); if (model.byArticle.has(a) || model.byArticle.has(a.slice(0, -1))) return 'photo'; }
+  if (m && findArt(model, m[1])) return 'photo';
   if (/_/.test(st) && K.findFmt(st) && !/\s/.test(st.trim())) return 'face';
   return null;
 }
 const isVideo = (f) => K.VIDEO.includes(K.ext(f));
+/** Артикул из текста: как в таблице, латиницей вместо похожей кириллицы (GAА01 = GAA01) и с цифрой сорта на конце */
+function findArt(model, w) {
+  const a = String(w || '').trim().toLowerCase(); if (!a || !/\d/.test(a)) return null;
+  const hit = model.byArticle.get(a) || model.byArticle.get(a.slice(0, -1)); if (hit) return hit;
+  if (!model._latArt) { model._latArt = new Map(); for (const r of model.rows) model._latArt.set(K.lat(String(r.article)).toLowerCase(), r); }
+  const l = K.lat(a); return model._latArt.get(l) || model._latArt.get(l.slice(0, -1)) || null;
+}
 
 /** Разбор подписи: форматы, латинские слова, теги, другие коллекции в скобках, артикулы */
 function readCaption(text, model, collName) {
@@ -48,8 +55,9 @@ function readCaption(text, model, collName) {
   const low = K.low(t);
   const tags = { main: /\bmain\b|главн|головн/.test(low), ai: /\bai\b|\bии\b|\bші\b|нейросет|нейромереж/.test(low), closeUp: /close\s*up|крупн|великий план/.test(low) };
   const arts = [];
-  for (const w of t.split(/[\s,;]+/)) { const a = K.lat(w).toLowerCase(); if (/\d/.test(a) && (model.byArticle.has(a) || model.byArticle.has(a.slice(0, -1)))) arts.push(model.byArticle.get(a) || model.byArticle.get(a.slice(0, -1))); }
-  let rest = t; for (const f of fmts) rest = rest.replace(f.raw, ' ');
+  let rest = t;
+  for (const w of t.split(/[\s,;]+/)) { const r = findArt(model, w); if (r) { arts.push(r); rest = rest.replace(w, ' '); } } // артикул в цвет не попадает
+  for (const f of fmts) rest = rest.replace(f.raw, ' ');
   const collW = new Set(String(collName || '').split(/\s+/).map(K.squash));
   const latin = K.words(rest.replace(/[а-яёіїєґ'’]+/gi, ' ')).filter((w) => !['main', 'ai', 'close', 'up', 'CloseUp', 'in', 'for', 'to'].includes(w) && !/^\d+$/.test(w) && !arts.some((r) => K.squash(r.article) === K.squash(w)) && !collW.has(K.squash(w)));
   return { fmts, tags, others, arts, latin };
@@ -116,7 +124,7 @@ class Planner {
     return this.products.filter((r) => {
       const pf = K.productFmt(r); if (fmt && !K.sameFmt(fmt, pf)) return false;
       if (color) { const c = this.colorOf(r); if (!c || c.split(' ').sort().join(' ') !== color.split(' ').sort().join(' ')) return false; }
-      if (feat && feat.length) { const pfeat = K.featuresOf(r).concat(K.reliefDecor(r) ? ['relief'] : []); if (feat.some((f) => f !== 'plane' && !pfeat.includes(f))) return false; }
+      if (feat && feat.length) { const pfeat = K.featuresOf(r).concat(K.reliefDecor(r) ? ['relief'] : []); if (K.normFeat(feat, [r]).some((f) => f !== 'plane' && !pfeat.includes(f))) return false; }
       return true;
     });
   }
@@ -148,6 +156,7 @@ class Planner {
   async build(files, text) {
     const images = require('./images');
     const kindAll = kindFromText(text);
+    this.caption = text;
     this.update = /обнов|замен|замін|оновл|нов(?:ая|ую|а|у)\s+верс|переза/i.test(String(text || ''));
     const cap = readCaption(text, this.model, this.collName);
     // пары TIF/PSD + JPG с одинаковым именем — один и тот же рендер
@@ -175,7 +184,10 @@ class Planner {
   // ---------- текстура ----------
   async face(f, cap, size) {
     const base = path.basename(f); let st = K.stem(base);
-    const why = []; let n = null; const nm = /(?:^|[_\s])(?:fr)?\s*0*(\d{1,2})\s*$/i.exec(st); if (nm && /fr|_/i.test(nm[0])) { n = Number(nm[1]); st = st.slice(0, -nm[0].length); }
+    // номер: «_fr1», «fr 01», «F1», «frame1», «_1» (решение Вита 30.11.2026)
+    const why = []; let n = null; const nm = /(?:^|[_\s])(?:fr|f|frame)?[\s_]*0*(\d{1,2})\s*$/i.exec(st); if (nm && /fr|f|frame|_/i.test(nm[0])) { n = Number(nm[1]); st = st.slice(0, -nm[0].length); }
+    // карта карвинга (только для визуализаций): одна папка на формат, к товарам не привязываем, не увеличиваем
+    if (/carving[\s_]*mask/i.test(st) || /карт\p{L}*\s+карв|carving[\s_]*mask|маск/iu.test(this.caption || '')) return this.mask(f, st, n, cap);
     st = st.replace(/(?<!\d)(\d{2,4})[_\s](\d{2,4})(?![\dxх×])/u, '$1x$2'); // «600_600» → «600x600»
     const cut = K.cutCollection(st.replace(/_/g, ' '), this.collName) || (this.alias || []).map((a) => K.cutCollection(st.replace(/_/g, ' '), a)).find(Boolean);
     let mid = cut ? cut[0] : '';
@@ -209,7 +221,7 @@ class Planner {
       return void this.item(f, 'face', { error: `Не подходит ни одному действующему товару коллекции (${K.fmtTxt(fmt)} ${color})` + (g ? ` — может, это выведенный ${g.article}? Его не добавляю` : '') });
     }
     if (hits.every(K.mono)) return void this.item(f, 'face', { error: 'Это моноколор — текстуры ему не нужны' });
-    const pfeat = [...new Set(feat.concat(K.featuresOf(hits.find((r) => !K.reliefDecor(r)) || hits[0])))].filter((x) => x !== 'plane' && x !== 'relief');
+    const pfeat = K.normFeat(feat.concat(K.featuresOf(hits.find((r) => !K.reliefDecor(r)) || hits[0])), hits).filter((x) => x !== 'plane' && x !== 'relief');
     const want = K.faceFolder(fmt, color, pfeat);
     // уже есть папка этого формата и цвета — кладём туда (если название неправильное — переименуем)
     const ex = this.faceDirs.find((d) => d.fmt && K.sameFmt(d.fmt, fmt) && d.words.slice().sort().join(' ') === color.split(' ').sort().join(' '));
@@ -223,11 +235,11 @@ class Planner {
     }
     const dirAbs = path.join(this.dir, SUB.face, folder);
     const existing = ex ? ex.files : [];
-    const nums = new Set(existing.map((x) => (/fr0*(\d{1,2})\.\w+$/i.exec(x) || [])[1]).filter(Boolean).map(Number));
+    const nums = new Set(existing.map((x) => (/(?:^|[_\s])(?:fr|f|frame)?[\s_]*0*(\d{1,2})\s*$/i.exec(K.stem(x)) || [])[1]).filter(Boolean).map(Number));
     for (const t of this.items) if (t.kind === 'face' && t.folder === folder) nums.add(t.num);
     if (!n || nums.has(n)) { const was = n; n = 1; while (nums.has(n)) n++; if (was) why.push(`номер fr${was} уже занят — взял fr${n}`); }
     const name = K.faceFile(this.collName, fmt, color, pfeat, n, 'jpg');
-    const it = this.item(f, 'face', { folder, name, num: n, why, fmt, color, dpi: 100, exists: !!ex });
+    const it = this.item(f, 'face', { folder, name, num: n, why, fmt, color, dpi: 72, exists: !!ex });
     if (K.ext(f) === 'png') it.name = K.stem(name) + '.png';
     if (K.ext(f) !== 'png' && K.ext(f) !== 'jpg' && K.ext(f) !== 'jpeg') { it.error = 'Текстура должна быть JPG'; return null; }
     if (size) {
@@ -244,11 +256,31 @@ class Planner {
     return { it, hits, fmt, color };
   }
 
+  /** Карта карвинга: «Faces/600x600_carving_mask/Колекція_carving_mask_600x600_frN.jpg» (решение Вита 30.11.2026) */
+  mask(f, st, n, cap) {
+    let s2 = st.replace(/(?<!\d)(\d{2,4})[_\s](\d{2,4})(?![\dxх×])/u, '$1x$2');
+    let fmt = K.findFmt(K.cmToMm(s2, this.collFmts)) || (cap.fmts.length === 1 ? cap.fmts[0] : null);
+    const why = [];
+    if (!fmt) { const fs1 = [...new Map(this.collFmts.map((x) => [K.fmtKey(x), x])).values()]; if (fs1.length === 1) { fmt = fs1[0]; why.push('формат — единственный в коллекции'); } }
+    if (!fmt) return void this.item(f, 'face', { error: 'Карта карвинга: не вижу формат (в имени или подписи)' });
+    fmt = this.collFmts.find((p) => K.sameFmt(p, fmt)) || fmt;
+    const folder = K.maskFolder(fmt);
+    const ex = this.faceDirs.find((d) => /carving[\s_]*mask/i.test(d.name) && d.fmt && K.sameFmt(d.fmt, fmt));
+    if (ex && ex.name !== folder && !this.renames.some((r) => r.from.endsWith(path.sep + ex.name))) this.renames.push({ from: path.join(this.dir, SUB.face, ex.name), to: path.join(this.dir, SUB.face, folder), why: 'папка карт карвинга: «формат_carving_mask»', dir: true });
+    const nums = new Set((ex ? ex.files : []).map((x) => (/(?:^|[_\s])(?:fr|f|frame)?[\s_]*0*(\d{1,2})\s*$/i.exec(K.stem(x)) || [])[1]).filter(Boolean).map(Number));
+    for (const t of this.items) if (t.mask && t.folder === folder) nums.add(t.num);
+    if (!n || nums.has(n)) { const was = n; n = 1; while (nums.has(n)) n++; if (was) why.push(`номер fr${was} уже занят — взял fr${n}`); }
+    why.push('карта карвинга — только для визуализаций, к товарам не привязываю, не увеличиваю');
+    const it = this.item(f, 'face', { folder, name: K.maskFile(this.collName, fmt, n, K.ext(f) === 'png' ? 'png' : 'jpg'), num: n, why, fmt, mask: true, dpi: 72 });
+    if (!/\.(jpe?g|png)$/i.test(f)) it.error = 'Карта карвинга должна быть JPG';
+    return null;
+  }
+
   // ---------- фото товара ----------
   async photo(f, cap, size) {
     const base = path.basename(f);
     let rec = null; const m = /\s-\s*([^\s-]+)\s*$/.exec(K.stem(base));
-    if (m) { const a = K.lat(m[1]).toLowerCase(); rec = this.model.byArticle.get(a) || this.model.byArticle.get(a.slice(0, -1)); }
+    if (m) rec = findArt(this.model, m[1]);
     if (!rec && cap.arts.length === 1) rec = cap.arts[0];
     if (!rec) return void this.item(f, 'photo', { error: 'Не вижу артикул (в имени «… - АРТИКУЛ» или в подписи)' });
     if (K.gone(rec)) return void this.item(f, 'photo', { error: `Товар ${rec.article} выведен (${rec.status}) — фото не добавляю` });
@@ -279,6 +311,29 @@ class Planner {
     if (!this.photos.has(rec.article)) this.photos.set(rec.article, { file: name, words: color.split(' '), fmt: pf });
   }
 
+  /** Другая коллекция в скобках: «Garda» → «Garda ivory 75x300 glossy» — цвет и формат, если они у неё одни, поверхность — если однозначна */
+  fillOther(text) {
+    const all = [...this.model.collections.values()].filter((c) => K.squash(K.collMain(c.name)) !== K.squash(this.collName));
+    let coll = null; for (const c of all) { const m = K.collMain(c.name); if (K.startsColl(text, m) && (!coll || m.length > K.collMain(coll.name).length)) coll = c; }
+    if (!coll) return text;
+    const main = K.collMain(coll.name); const cut = K.cutCollection(text, main); if (!cut) return text;
+    let r = cut[0]; const f = K.findFmt(r); if (f) r = r.replace(f.raw, ' ');
+    const ws = K.words(r); const feat = ws.filter((w) => K.FEATURES.includes(w)); let col = ws.filter((w) => !K.FEATURES.includes(w)).join(' ');
+    const recs = this.model.rows.filter((x) => K.collKeys(x.collection).some((k) => K.collKeys(coll.name).includes(k)) && !K.gone(x));
+    if (!recs.length) return text;
+    const en = (x) => { const g = colorsEn.guess(x.color); return g ? g.color : null; };
+    const cols = [...new Set(recs.map(en))];
+    if (!col && cols.length === 1 && cols[0]) col = cols[0];
+    const fms = [...new Map(recs.map(K.productFmt).filter(Boolean).map((x) => [K.fmtKey(x), x])).values()];
+    const fo = f || (fms.length === 1 ? fms[0] : null);
+    let ft = K.normFeat(feat, recs);
+    if (!ft.some((x) => K.SURFACE_VALUES.includes(x))) {
+      const pick = recs.filter((x) => (!fo || K.sameFmt(fo, K.productFmt(x))) && (!col || en(x) === col));
+      const sf = K.surfOf(pick); if (pick.length && sf.length) ft = sf.concat(ft);
+    }
+    return [main, col, fo ? K.fmtTxt(fo) : '', ft.length ? K.showFeat(ft.join(' ')) : ''].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  }
+
   /** Описание рендера/живого фото по имени файла — без «main», номера _1 и регистра: «то же самое, как ни записано» */
   sceneKey(file) {
     let st = K.fixMixed(K.stem(path.basename(file))).replace(/(?<!\d)(\d{2,4})_(\d{2,4})(?![\dxх×])/u, '$1x$2');
@@ -298,7 +353,13 @@ class Planner {
   async scene(f, kind, cap, size, pair) {
     const base = path.basename(f); const e = K.ext(base); const live = kind === 'live';
     let st = K.fixMixed(K.stem(base)).replace(/(?<!\d)(\d{2,4})_(\d{2,4})(?![\dxх×])/u, '$1x$2'); const others = [...cap.others];
-    st = st.replace(/\(([^()]*)\)/g, (mm, x) => { for (const it of x.split(/\s*,\s*/)) if (it.trim()) others.push(it.replace(/_/g, ' ').trim()); return ' '; });
+    // «main» внутри скобок — переносим в конец имени (решение Вита 30.11.2026)
+    let mainIn = false;
+    st = st.replace(/\(([^()]*)\)/g, (mm, x) => {
+      const y = x.replace(/(?:^|(?<=[\s_,]))main(?=[\s_,]|$)/gi, () => { mainIn = true; return ' '; });
+      for (const it of y.split(/\s*,\s*/)) if (it.replace(/_/g, ' ').trim()) others.push(it.replace(/_/g, ' ').replace(/\s+/g, ' ').trim());
+      return ' ';
+    });
     if (/\+/.test(st)) { const parts = st.split('+'); st = parts.shift(); for (const p of parts) others.push(p.replace(/_/g, ' ').trim()); }
     const cut = K.cutCollection(st, this.collName) || (this.alias || []).map((a) => K.cutCollection(st, a)).find(Boolean);
     let rest = cut ? cut[0] : '';
@@ -306,18 +367,33 @@ class Planner {
     let fmts = K.allFmts(rest); for (const x of fmts) rest = rest.replace(x.raw, ' ');
     if (!fmts.length) fmts = cap.fmts.map((x) => K.findFmt(K.cmToMm(x.raw, this.collFmts)));
     const low = K.low(rest);
-    const tags = { main: /(?:^|[\s_])main(?=[\s_]|$)/i.test(rest) || cap.tags.main, ai: /(?:^|[\s_])ai(?=[\s_]|$)/i.test(rest) || cap.tags.ai, closeUp: /close\s*_?up|closeup|clodeup|closup|closeap/i.test(low) || cap.tags.closeUp };
+    const tags = { main: mainIn || /(?:^|[\s_])main(?=[\s_]|$)/i.test(rest) || cap.tags.main, ai: /(?:^|[\s_])ai(?=[\s_]|$)/i.test(rest) || cap.tags.ai, closeUp: /close\s*_?up|closeup|clodeup|closup|closeap/i.test(low) || cap.tags.closeUp };
     let ws = K.words(rest).filter((w) => !['main', 'ai', 'CloseUp', 'close', 'up', 'копия', 'копія', 'copy'].includes(w) && !/^(?:fr)?\d{1,3}$/.test(w) && !K.SCENE.includes(w));
     if (!ws.length) ws = cap.latin.filter((w) => !K.SCENE.includes(w));
-    const feat = ws.filter((w) => K.FEATURES.includes(w));
+    let feat = ws.filter((w) => K.FEATURES.includes(w));
     const cw = this.colorsIn(ws.filter((w) => !K.FEATURES.includes(w)));
     const why = []; const warn = [];
-    if (cw.rest.length) warn.push('не понял слова «' + cw.rest.join(' ') + '» — в имя не пишу (в имени только коллекция, цвет, формат, особенность)');
     const uniq = [...new Map(fmts.map((x) => [K.fmtKey(x), x])).values()];
     if (!uniq.length) { const all = [...new Map(this.collFmts.map((x) => [K.fmtKey(x), x])).values()]; if (all.length === 1) { uniq.push(all[0]); why.push('формат — единственный в коллекции'); } }
     if (!uniq.length) return void this.item(f, kind, { error: 'Не вижу формат (в имени или подписи), а в коллекции их несколько: ' + [...new Set(this.collFmts.map((x) => K.fmtTxt(x)))].join(', ') });
     for (const x of uniq) if (!this.collFmts.some((p) => K.sameFmt(p, x))) return void this.item(f, kind, { error: `Формата ${K.fmtTxt(x)} нет у товаров коллекции` });
-    for (const c of cw.colors) if (!uniq.some((x) => this.match(x, c, []).length)) return void this.item(f, kind, { error: `Цвета «${c}» в формате ${uniq.map((x) => K.fmtTxt(x)).join(', ')} нет в действующем ассортименте` });
+    let colors = cw.colors.slice();
+    // декор без цвета («Easy Mix terrazzo»): если такой декор в этих форматах одного цвета — дописываем цвет, если нескольких — спрашиваем (решение Вита 01.12.2026)
+    if (cw.rest.length) {
+      const cand = [...this.phrases].filter((ph) => cw.rest.every((w) => ph.split(' ').includes(w)) && uniq.some((x) => this.match(x, ph, []).length));
+      if (cand.length === 1) { colors.push(cand[0]); why.push(`дописал цвет: «${cand[0]}» — «${cw.rest.join(' ')}» в этом формате только такого цвета`); }
+      else if (cand.length > 1) return void this.item(f, kind, { error: `«${cw.rest.join(' ')}» есть в нескольких цветах: ${cand.join('; ')} — напишите в подписи, какой` });
+      else warn.push('не понял слова «' + cw.rest.join(' ') + '» — в имя не пишу (в имени только коллекция, цвет, формат, особенность)');
+    }
+    // цвет не указан, а у коллекции он один — дописываем (решение Вита 30.11.2026)
+    if (!colors.length && this.phrases.size === 1) { colors = [...this.phrases]; why.push(`дописал цвет «${colors[0]}» — он у коллекции один`); }
+    for (const c of colors) if (!uniq.some((x) => this.match(x, c, []).length)) return void this.item(f, kind, { error: `Цвета «${c}» в формате ${uniq.map((x) => K.fmtTxt(x)).join(', ')} нет в действующем ассортименте` });
+    // поверхность (кроме обычной матовой) — везде; не написана — по таблице, если у всех товаров картинки она одинаковая (решение Вита 01.12.2026)
+    const hits = this.products.filter((r) => uniq.some((x) => K.sameFmt(x, K.productFmt(r))) && (!colors.length || colors.includes(this.colorOf(r))));
+    feat = K.normFeat(feat, hits);
+    if (hits.length && !feat.some((x) => K.SURFACE_VALUES.includes(x))) { const sf = K.surfOf(hits); if (sf.length) { feat = sf.concat(feat); why.push(`дописал поверхность «${K.showFeat(sf.join(' '))}» — по таблице`); } }
+    // другие коллекции в скобках: один цвет / один формат / поверхность той коллекции — дописываем (решение Вита 30.11 и 01.12.2026)
+    for (let i = 0; i < others.length; i++) { const o = this.fillOther(others[i]); if (o !== others[i]) { why.push(`в скобках: «${others[i]}» → «${o}»`); others[i] = o; } }
     // формат пишем, как у товара в таблице (600x1200 → как в таблице)
     const fmtOut = uniq.map((x) => this.collFmts.find((p) => K.sameFmt(p, x)) || x);
     const sub = SUB[kind]; const dirAbs = path.join(this.dir, sub);
@@ -326,14 +402,14 @@ class Planner {
     // TIF/PSD: имя как у JPG-пары
     const jpgPair = pair.find((x) => ['jpg', 'jpeg'].includes(K.ext(x)));
     if (!isPic && jpgPair && jpgPair !== f) { this.pending = this.pending || []; this.pending.push({ f, jpg: jpgPair, kind }); return; }
-    const name0 = K.sceneName({ collection: this.collName, colors: cw.colors, formats: fmtOut, feat, closeUp: tags.closeUp, ai: tags.ai, others: others.map((o) => o.replace(/\s+/g, ' ').trim()), main: tags.main && !live, live, ext: isPic ? e : 'jpg' });
+    const name0 = K.sceneName({ collection: this.collName, colors, formats: fmtOut, feat, closeUp: tags.closeUp, ai: tags.ai, others: others.map((o) => o.replace(/\s+/g, ' ').trim()), main: tags.main && !live, live, ext: isPic ? e : 'jpg' });
     const fr = this.free(dirAbs, name0, existing.filter((x) => K.isImg(x) || ['tif', 'tiff', 'psd'].includes(K.ext(x))).map((x) => K.stem(x) + '.' + (isPic ? K.ext(name0) : 'jpg')));
     if (fr.numbered) why.push('такое имя уже есть — добавил номер');
     const it = this.item(f, kind, { name: fr.name, why, warn, dpi: 0 });
     // новая версия уже лежащей картинки: то же описание (как бы ни было записано имя) или очень похожая картинка
     if (isPic) {
       const images = require('./images');
-      const key = this.keyOf(cw.colors, fmtOut, feat, tags.closeUp, tags.ai, others);
+      const key = this.keyOf(colors, fmtOut, feat, tags.closeUp, tags.ai, others);
       const pics = existing.filter((x) => /\.(jpe?g|png)$/i.test(x));
       const sameDesc = pics.filter((x) => this.sceneKey(x) === key);
       let old = null; let how = '';
@@ -344,7 +420,7 @@ class Planner {
       }
       if (old && !this.items.some((o) => o.replaceScene === old)) {
         const wasMain = K.hasMain(old) && !live;
-        const canon = K.sceneName({ collection: this.collName, colors: cw.colors, formats: fmtOut, feat, closeUp: tags.closeUp, ai: tags.ai, others: others.map((o) => o.replace(/\s+/g, ' ').trim()), main: (tags.main || wasMain) && !live, live, ext: e });
+        const canon = K.sceneName({ collection: this.collName, colors, formats: fmtOut, feat, closeUp: tags.closeUp, ai: tags.ai, others: others.map((o) => o.replace(/\s+/g, ' ').trim()), main: (tags.main || wasMain) && !live, live, ext: e });
         it.replaceScene = old; it.replaceName = canon; it.askYes = !!this.update;
         it.ask = `Похоже, это новая версия «${old}» (${how}). Заменить? Старая уйдёт в общий архив «${K.DIR.common}», новая встанет на её место: «${canon}»` + (wasMain && !tags.main ? ' — главной останется она' : '');
       }
@@ -460,7 +536,7 @@ async function plan(ctx, files, text) {
   // «81258 цвет light grey» — цвет по-английски для товара, у которого его ещё негде взять
   ctx.override = ctx.override || {};
   for (const m of String(text || '').matchAll(/([\p{L}\d]{4,})\s*[,:-]?\s*(?:цвет|колір|color)\s*[:-]?\s*([a-z][a-z ]*[a-z])/giu)) {
-    const a = K.lat(m[1]).toLowerCase(); const rec = ctx.model.byArticle.get(a) || ctx.model.byArticle.get(a.slice(0, -1));
+    const rec = findArt(ctx.model, m[1]);
     if (rec) ctx.override[rec.article] = K.colorText(m[2]);
   }
   const p = new Planner(ctx);

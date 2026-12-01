@@ -1,6 +1,7 @@
 // Разговор про плитку: понять сообщение -> уточнить -> показать план -> выполнить по кнопке -> проверить.
 // ИИ только понимает текст. Файлы и папки меняют обычные функции, и только после «Выполнить».
 'use strict';
+const K = require('./katalog');
 const sheet = require('./sheet');
 const source = require('./source');
 const folders = require('./folders');
@@ -398,8 +399,9 @@ class TileChat {
     if (coll) return coll;
     // 2. начало имени файла («Zeta black 1200x600_CloseUp.jpg», «Kassel_grey_600x600_fr1.jpg»)
     for (const f of files) {
-      const st = sq(path.basename(f, path.extname(f)).replace(/_/g, ' '));
-      for (const c of all) { const k = sq(names.main(c.name)); if (k.length >= 3 && st.startsWith(k) && (!coll || c.name.length > coll.name.length)) coll = c; }
+      const st = path.basename(f, path.extname(f)).replace(/_/g, ' ');
+      // короткие названия (Duo, Joy) — только целым первым словом, чтобы не спутать с началом других слов
+      for (const c of all) { if (sq(names.main(c.name)).length >= 2 && K.startsColl(st, names.main(c.name)) && (!coll || c.name.length > coll.name.length)) coll = c; }
       if (coll) return coll;
     }
     // 3. артикул в подписи или в имени файла («… - 812580.jpg»)
@@ -480,7 +482,7 @@ class TileChat {
         return file;
       },
       // запасной путь, если увеличить не вышло: список для gt-upscale.jsx (как gt-files → 7)
-      photoshopList: (file, w, h) => { try { const f = path.join(tools, 'текстури-для-photoshop.txt'); const head = fs.existsSync(f) ? '' : '\ufeff'; fs.appendFileSync(f, head + file.replace(/\\/g, '/') + '\t' + w + '\t' + h + '\t100\n'); } catch { /* не страшно */ } },
+      photoshopList: (file, w, h) => { try { const f = path.join(tools, 'текстури-для-photoshop.txt'); const head = fs.existsSync(f) ? '' : '\ufeff'; fs.appendFileSync(f, head + file.replace(/\\/g, '/') + '\t' + w + '\t' + h + '\t72\n'); } catch { /* не страшно */ } },
     };
     let r;
     try { r = await add.run(plan, opts || {}, env); } catch (e) {

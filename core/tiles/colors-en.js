@@ -14,7 +14,7 @@ const DICT = {
   'світло-сірий': 'light grey', 'темно-сірий': 'dark grey', 'світло-бежевий': 'light beige', 'темно-бежевий': 'dark beige',
   'світло-коричневий': 'light brown', 'темно-коричневий': 'dark brown', 'зелений': 'green', 'синій': 'blue', 'блакитний': 'light blue',
   'рожевий': 'pink', 'помаранчевий': 'orange', 'червоний': 'red', 'жовтий': 'yellow', 'золотий': 'gold', 'срібний': 'silver',
-  'графіт': 'graphite', 'графітовий': 'graphite', 'антрацит': 'anthracite', 'тауп': 'taupe', 'пісочний': 'sand', 'мока': 'moka',
+  'графіт': 'graphite', 'графітовий': 'graphite', 'антрацит': 'anthracite', 'тауп': 'taupe', 'пісочний': 'sand', 'мока': 'moka', 'мокко': 'moka', 'мокка': 'moka',
   'перлина': 'pearl', 'горіх': 'nut', 'медовий': 'honey', "б'янко": 'bianco', 'бʼянко': 'bianco', 'неро': 'nero', 'тютюновий': 'tobacco', 'крема': 'crema',
 };
 const key = (s) => K.low(s).replace(/\s*\(.*\)\s*/g, '').replace(/[’ʼ`]/g, "'").replace(/\s+/g, ' ').trim();

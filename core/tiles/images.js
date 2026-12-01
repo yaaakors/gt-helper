@@ -1,8 +1,8 @@
 // Картинки для Katalog_optimize (правила 29.11.2026, раздел 6 и 7).
 // Оптимизация JPG без потери качества: картинка не пересжимается, меняются только служебные блоки файла —
 // убираются EXIF, XMP, данные Photoshop, миниатюры, комментарии и прочие APP-блоки;
-// остаются цветовой профиль ICC, блок Adobe, таблицы. Плотность пишется в JFIF: текстуры 100 dpi, фото товара 64 dpi,
-// у рендеров и живых фото не меняется. EXIF с поворотом — файл не чистим (иначе фото ляжет боком).
+// остаются цветовой профиль ICC, блок Adobe, таблицы. Плотность во ВСЕХ JPG — 72 dpi (решение Вита 01.12.2026),
+// JFIF создаём и тогда, когда есть блок Adobe (Photoshop JFIF не пишет); не создаём только для CMYK (Adobe transform 0 / 2). EXIF с поворотом — файл не чистим (иначе фото ляжет боком).
 // PNG, TIF, PSD — кладутся как есть. Исходный файл не трогаем.
 'use strict';
 const fs = require('fs');
@@ -32,7 +32,7 @@ function exifOrientation(seg) {
  */
 function jpegClean(d, dpi) {
   if (d.length < 4 || d[0] !== 0xff || d[1] !== 0xd8) return { why: 'notjpeg' };
-  const segs = []; let p = 2; const n = d.length; let hasJfif = false; let hasAdobe = false;
+  const segs = []; let p = 2; const n = d.length; let hasJfif = false; let adobeT = -1;
   for (;;) {
     if (p + 4 > n || d[p] !== 0xff) return { why: 'broken' };
     const mk = d[p + 1];
@@ -56,13 +56,13 @@ function jpegClean(d, dpi) {
     } else if (mk === 0xe2) {
       if (id.startsWith('ICC_PROFILE\0')) segs.push(seg);
     } else if (mk === 0xee) {
-      if (id.startsWith('Adobe')) { hasAdobe = true; segs.push(seg); }
+      if (id.startsWith('Adobe')) { adobeT = len >= 14 ? seg[15] : 1; segs.push(seg); }
     } else if (mk === 0xfe || (mk >= 0xe0 && mk <= 0xef)) {
       // комментарии и прочие APP — убираем
     } else segs.push(seg); // таблицы, размер, кодирование — оставляем
     p += len + 2;
   }
-  if (!hasJfif && !hasAdobe && dpi > 0) segs.unshift(Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, dpi >> 8, dpi & 255, dpi >> 8, dpi & 255, 0x00, 0x00]));
+  if (!hasJfif && adobeT !== 0 && adobeT !== 2 && dpi > 0) segs.unshift(Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, dpi >> 8, dpi & 255, dpi >> 8, dpi & 255, 0x00, 0x00]));
   return { buf: Buffer.concat([d.subarray(0, 2), ...segs, d.subarray(p)]) };
 }
 
@@ -98,8 +98,8 @@ async function size(file) {
   try { const m = await S(file, { failOn: 'none' }).metadata(); return { w: m.width, h: m.height, orientation: m.orientation || 1, pages: m.pages || 1, space: m.space, depth: m.depth }; } catch { return null; }
 }
 
-/** Плотность для вида файла: текстуры 100, фото товара 64, рендеры и живые фото — не меняем */
-const DPI = { face: 100, photo: 64, render: 0, live: 0 };
+/** Плотность для вида файла: всем 72 dpi */
+const DPI = { face: 72, photo: 72, render: 72, live: 72, mask: 72 }; // всем JPG — 72 dpi (решение Вита 01.12.2026)
 
 /**
  * Положить картинку src в dest (dest не должен существовать).
@@ -121,14 +121,14 @@ async function save(src, dest, kind) {
 async function jpgFromTif(src, dest) {
   const S = sharp(); if (!S) throw new Error('обработка картинок недоступна: ' + libError);
   const buf = await S(src, { failOn: 'none', pages: 1 }).rotate().flatten({ background: '#ffffff' }).keepIccProfile().jpeg({ quality: 100, chromaSubsampling: '4:4:4' }).toBuffer();
-  const r = jpegClean(buf, 0);
+  const r = jpegClean(buf, 72);
   fs.writeFileSync(dest, r.buf || buf, { flag: 'wx' });
   return (r.buf || buf).length;
 }
 
 /**
  * Фото товара из текстуры (раздел 7): повернуть как старое фото, уменьшить бикубически до нормы (не увеличивать),
- * JPG качество 92, ICC скопировать из текстуры, оптимизация, 64 dpi.
+ * JPG качество 92, ICC скопировать из текстуры, оптимизация, 72 dpi.
  * opts: { need, old: {w,h} | null }. Возвращает { w, h, rot } или { skip: 'причина' }.
  */
 function photoJob(face, opts) {

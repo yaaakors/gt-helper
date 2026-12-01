@@ -80,7 +80,7 @@ async function x2(rgb, W, H, onTile) {
 
 /**
  * Увеличить текстуру src до nw×nh и записать JPG в dest (dest не должен существовать).
- * Цветовой профиль исходника сохраняется, плотность 100 dpi, служебные данные убраны.
+ * Цветовой профиль исходника сохраняется, плотность 72 dpi, служебные данные убраны.
  * onProgress(доля 0..1) — для показа хода работы.
  */
 async function upscale(src, dest, nw, nh, onProgress) {
@@ -99,7 +99,7 @@ async function upscale(src, dest, nw, nh, onProgress) {
   let out = sharp(u8, { raw: { width: W, height: H, channels: 3 } }).resize(nw, nh, { fit: 'fill', kernel: 'lanczos3' });
   if (images.jpegIcc(srcBuf).length) out = out.withIccProfile('srgb');
   const jpg = await out.jpeg({ quality: 95, chromaSubsampling: '4:4:4' }).toBuffer();
-  const clean = images.jpegClean(jpg, 100);
+  const clean = images.jpegClean(jpg, 72);
   fs.writeFileSync(dest, clean.buf || jpg, { flag: 'wx' });
   return { passes, ep: session && session.ep };
 }
