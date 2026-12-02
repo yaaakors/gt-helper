@@ -92,6 +92,42 @@ function dropIcc(d) {
   return Buffer.concat(parts);
 }
 
+/**
+ * Цвет JPEG — как jpegColor() в gt-files.php: { space: 'RGB' | 'CMYK' | 'GRAY' | '' (профиля нет), desc: название профиля, comp: каналов, srgb: уже sRGB? }.
+ * Не sRGB — CMYK (4 канала или профиль CMYK) и RGB с профилем не sRGB (Adobe RGB, Display P3, ProPhoto…). Без профиля — считаем sRGB.
+ */
+function jpegColor(d) {
+  const out = { space: '', desc: '', comp: 3, srgb: true };
+  if (d.length < 4 || d[0] !== 0xff || d[1] !== 0xd8) return out;
+  let p = 2; const n = d.length; const icc = {};
+  while (p + 4 <= n && d[p] === 0xff) {
+    const mk = d[p + 1];
+    if (mk === 0xff) { p++; continue; }
+    if (mk === 0xda || mk === 0xd9) break;
+    if (mk === 0xd8 || (mk >= 0xd0 && mk <= 0xd7) || mk === 0x01) { p += 2; continue; }
+    const len = d.readUInt16BE(p + 2); if (len < 2) break;
+    if (mk === 0xe2 && d.toString('latin1', p + 4, p + 16) === 'ICC_PROFILE\0') icc[d[p + 16]] = d.subarray(p + 18, p + 2 + len);
+    if (mk >= 0xc0 && mk <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(mk)) out.comp = d[p + 9] || 3;
+    p += len + 2;
+  }
+  const pr = Buffer.concat(Object.keys(icc).map(Number).sort((a, b) => a - b).map((k) => icc[k]));
+  if (pr.length >= 132) {
+    out.space = pr.toString('latin1', 16, 20).trim();
+    const cnt = pr.readUInt32BE(128);
+    for (let i = 0; i < cnt && i < 100; i++) {
+      const o = 132 + i * 12; if (o + 12 > pr.length || pr.toString('latin1', o, o + 4) !== 'desc') continue;
+      const off = pr.readUInt32BE(o + 4); const sz = pr.readUInt32BE(o + 8); const tag = pr.subarray(off, off + sz);
+      if (tag.toString('latin1', 0, 4) === 'desc' && tag.length >= 12) out.desc = tag.toString('latin1', 12, 12 + Math.max(0, tag.readUInt32BE(8) - 1)).replace(/\0+$/, '');
+      else if (tag.toString('latin1', 0, 4) === 'mluc' && tag.length >= 28) { const l = tag.readUInt32BE(20); const so = tag.readUInt32BE(24); const u = tag.subarray(so, so + l); const sw = Buffer.alloc(u.length); for (let j = 0; j + 1 < u.length; j += 2) { sw[j] = u[j + 1]; sw[j + 1] = u[j]; } out.desc = sw.toString('utf16le'); }
+    }
+  }
+  if (out.comp === 4 || out.space === 'CMYK') out.srgb = false;
+  else if (out.space === 'RGB' && !/srgb|iec\s*61966|^c2$/i.test(out.desc)) out.srgb = false;
+  return out;
+}
+/** Как назвать цвет файла для человека: «Adobe RGB (1998)», «CMYK (…)» */
+const colorName = (c) => ((c.comp === 4 || c.space === 'CMYK') ? 'CMYK' + (c.desc ? ` (${c.desc})` : '') : (c.desc || c.space));
+
 /** Размер картинки: {w, h, orientation, pages, space} или null */
 async function size(file) {
   const S = sharp(); if (!S) return null;
@@ -110,6 +146,16 @@ async function save(src, dest, kind) {
   const plain = (mode, note, warn) => { fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL); return { before, after: before, mode, note: note || '', warn: !!warn }; };
   if (!['.jpg', '.jpeg'].includes(e)) return plain('copied', ''); // PNG, TIF, PSD — как есть
   const d = fs.readFileSync(src);
+  // не sRGB (Adobe RGB, CMYK, Display P3…) — переводим в sRGB: сайт показал бы блёкло или с чужими цветами (решение Вита 02.12.2026).
+  // Единственный случай, когда картинка пересохраняется: качество 95, без прореживания цвета (4:4:4), профиль sRGB, 72 dpi.
+  const col = jpegColor(d);
+  if (!col.srgb) {
+    const S = sharp(); if (!S) return plain('kept', `цвет ${colorName(col)}, а перевести в sRGB не могу (${libError}) — положил как есть`, true);
+    const buf = await S(d, { failOn: 'none' }).rotate().withIccProfile('srgb').jpeg({ quality: 95, chromaSubsampling: '4:4:4' }).toBuffer();
+    const r2 = jpegClean(buf, DPI[kind] || 72); const out = r2.buf || buf;
+    fs.writeFileSync(dest, out, { flag: 'wx' });
+    return { before, after: out.length, mode: 'srgb', note: `переведено в sRGB (было ${colorName(col)})` };
+  }
   const r = jpegClean(d, DPI[kind] || 0);
   if (r.why === 'rotated') return plain('kept', 'в файле записан поворот (EXIF) — оставил как есть, не чистил, иначе фото ляжет боком. Лучше пересохранить его уже повёрнутым', true);
   if (!r.buf) return plain('kept', 'не смог разобрать JPEG — положил как есть', true);
@@ -120,7 +166,8 @@ async function save(src, dest, kind) {
 /** TIF → JPG с тем же именем (сайт берёт только JPG). Максимальное качество (как «12» в Photoshop), профиль ICC сохраняется. */
 async function jpgFromTif(src, dest) {
   const S = sharp(); if (!S) throw new Error('обработка картинок недоступна: ' + libError);
-  const buf = await S(src, { failOn: 'none', pages: 1 }).rotate().flatten({ background: '#ffffff' }).keepIccProfile().jpeg({ quality: 100, chromaSubsampling: '4:4:4' }).toBuffer();
+  // JPG для сайта — всегда в sRGB (TIF бывает в Adobe RGB / CMYK для печати)
+  const buf = await S(src, { failOn: 'none', pages: 1 }).rotate().flatten({ background: '#ffffff' }).withIccProfile('srgb').jpeg({ quality: 100, chromaSubsampling: '4:4:4' }).toBuffer();
   const r = jpegClean(buf, 72);
   fs.writeFileSync(dest, r.buf || buf, { flag: 'wx' });
   return (r.buf || buf).length;
@@ -213,4 +260,4 @@ async function looksLike(a, b, limit) {
 
 const sizeText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ');
 
-module.exports = { looksLike, findSame, scanInfo, save, size, jpegClean, jpegIcc, jpgFromTif, photoJob, makePhoto, sizeText, DPI, available: () => !!sharp(), error: () => libError };
+module.exports = { jpegColor, colorName, looksLike, findSame, scanInfo, save, size, jpegClean, jpegIcc, jpgFromTif, photoJob, makePhoto, sizeText, DPI, available: () => !!sharp(), error: () => libError };

@@ -170,9 +170,15 @@ class Planner {
       if (['tif', 'tiff', 'psd'].includes(e) && kind !== 'render') { this.item(f, kind, { error: `${e.toUpperCase()} кладём только в «${K.DIR.renders}» (рядом с JPG)` }); continue; }
       if (!['jpg', 'jpeg', 'png', 'tif', 'tiff', 'psd'].includes(e)) { this.item(f, kind, { error: 'Это не картинка JPG/PNG' }); continue; }
       const size = ['jpg', 'jpeg', 'png', 'tif', 'tiff'].includes(e) ? await images.size(f) : null;
+      const before = this.items.length;
       if (kind === 'face') facePlanned.push(await this.face(f, cap, size));
       else if (kind === 'photo') await this.photo(f, cap, size);
       else await this.scene(f, kind, cap, size, byStem.get(K.low(K.stem(base))) || [f]);
+      // цвет не sRGB — в плане видно заранее (переводится при добавлении)
+      if (['jpg', 'jpeg'].includes(e)) {
+        let col = null; try { const fd = fs.openSync(f, 'r'); const head = Buffer.alloc(Math.min(fs.fstatSync(fd).size, 4 << 20)); fs.readSync(fd, head, 0, head.length, 0); fs.closeSync(fd); col = images.jpegColor(head); } catch { /* не прочитался */ }
+        if (col && !col.srgb) for (const it of this.items.slice(before)) if (it.src === f && !it.error && !it.upscale) it.why.push(`цвет ${images.colorName(col)} — переведу в sRGB (качество 95, 4:4:4): сайт показывает sRGB`);
+      }
     }
     this.dupes();
     await this.photosFromFaces(facePlanned.filter(Boolean));
