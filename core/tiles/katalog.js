@@ -184,6 +184,21 @@ function productFmt(rec) {
 const fmtTxt = (f, withT) => (f ? f.w + 'x' + f.h + (withT && f.t ? 'x' + f.t : '') : '');
 /** Артикул в имени: как в таблице + цифра сорта (керамогранит 0, керамическая плитка 1) */
 function gradeDigit(rec) { const t = String(rec && rec.type || ''); return /кераміч|керамич/i.test(t) ? '1' : '0'; }
+/**
+ * «Близнецы»: в коллекции есть базовая плитка и рельефный декор без названия того же цвета и формата (Sweet Home).
+ * Возвращает Map артикул → 'r' (рельефный — в имени «relief») / 'b' (базовый). Как $twins в gt-files.php.
+ */
+function twinsOf(recs) {
+  const g = new Map();
+  for (const r of recs) {
+    const k = low(r.color) + '|' + fmtKey(findFmt(r.format)) + '|' + low(r.decor);
+    if (!g.has(k)) g.set(k, { r: [], b: [] });
+    g.get(k)[reliefDecor(r) ? 'r' : 'b'].push(r.article);
+  }
+  const out = new Map();
+  for (const x of g.values()) if (x.r.length && x.b.length) { for (const a of x.r) out.set(a, 'r'); for (const a of x.b) out.set(a, 'b'); }
+  return out;
+}
 /** «plane» для Metrotiles / The Wall без рельефа */
 const planeColl = (name) => /^(metrotiles|thewall)$/.test(squash(collMain(name)));
 
@@ -220,7 +235,8 @@ function productPhotoName(rec, color, opts) {
   const coll = collMain(rec.collection); const f = productFmt(rec);
   const feat = featuresOf(rec);
   if (planeColl(coll) && !reliefDecor(rec) && !feat.includes('plane')) feat.push('plane');
-  if (reliefDecor(rec) && !feat.includes('relief') && !planeColl(coll)) { /* рельеф в имени фото не обязателен — gt-files сам не добавляет */ }
+  // «близнец» — рельефный декор без названия того же цвета и формата, что и базовая плитка (Sweet Home): пишем «relief» (решение Вита 03.12.2026)
+  if (opts && opts.relief && !feat.includes('relief')) feat.push('relief');
   const grade = (opts && opts.grade !== undefined) ? opts.grade : gradeDigit(rec);
   return ws1([coll, color, fmtTxt(f, true), feat.map(showFeat).join(' ')].filter(Boolean).join(' ')) + ' - ' + rec.article + grade + '.jpg';
 }
@@ -281,5 +297,5 @@ module.exports = {
   lat, low, squash, ext, stem, isImg, findFmt, allFmts, sameFmt, fmtKey, fmtTxt, normLong, faceNorm, photoNorm,
   words, showFeat, fixKeepSep, splitGlued, colorText, cutCollection, cmToMm, lev,
   brandOf, collKeys, collMain, gone, mono, reliefDecor, featuresOf, productFmt, gradeDigit, planeColl,
-  productPhotoName, faceFolder, faceFile, maskFolder, maskFile, sceneName, hasMain, noMain, parseProductPhoto, fixMixed, nameProblems,
+  twinsOf, productPhotoName, faceFolder, faceFile, maskFolder, maskFile, sceneName, hasMain, noMain, parseProductPhoto, fixMixed, nameProblems,
 };

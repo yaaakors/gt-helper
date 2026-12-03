@@ -101,6 +101,7 @@ class Planner {
     this.goneList = this.model.rows.filter((r) => mine(r) && K.gone(r));
     this.products = this.model.rows.filter((r) => mine(r) && !K.gone(r) && (!brandFolder || !K.brandOf(r.tm) || K.brandOf(r.tm) === brandFolder));
     this.collFmts = this.products.map(K.productFmt).filter(Boolean);
+    this.twins = K.twinsOf(this.products); // Sweet Home: рельефному «близнецу» — «relief» в имени
     // фото товаров в корне: артикул → слова цвета
     this.photos = new Map();
     for (const f of this.rootFiles.filter(K.isImg)) {
@@ -298,7 +299,8 @@ class Planner {
     let color = this.colorOf(rec);
     if (!color && cap.latin.length) color = this.colorsIn(cap.latin).colors.join(' ') || cap.latin.join(' ');
     if (!color) return void this.item(f, 'photo', { error: `Не знаю, как цвет «${rec.color}» написать по-английски. Напишите, например: «${rec.article} цвет light grey»`, needColor: rec.article });
-    const name = K.productPhotoName(rec, color);
+    const name = K.productPhotoName(rec, color, { relief: this.twins.get(rec.article) === 'r' });
+    if (this.twins.get(rec.article) === 'r') why.push('рельефный декор того же цвета и формата, что и базовая плитка, — пишу «relief»');
     const old = this.photos.get(rec.article);
     const it = this.item(f, 'photo', { name, why, article: rec.article, dpi: 64 });
     if (K.ext(f) === 'png') it.warn.push('фото товара лучше в JPG');
@@ -395,7 +397,10 @@ class Planner {
     if (!colors.length && this.phrases.size === 1) { colors = [...this.phrases]; why.push(`дописал цвет «${colors[0]}» — он у коллекции один`); }
     for (const c of colors) if (!uniq.some((x) => this.match(x, c, []).length)) return void this.item(f, kind, { error: `Цвета «${c}» в формате ${uniq.map((x) => K.fmtTxt(x)).join(', ')} нет в действующем ассортименте` });
     // поверхность (кроме обычной матовой) — везде; не написана — по таблице, если у всех товаров картинки она одинаковая (решение Вита 01.12.2026)
-    const hits = this.products.filter((r) => uniq.some((x) => K.sameFmt(x, K.productFmt(r))) && (!colors.length || colors.includes(this.colorOf(r))));
+    let hits = this.products.filter((r) => uniq.some((x) => K.sameFmt(x, K.productFmt(r))) && (!colors.length || colors.includes(this.colorOf(r))));
+    // без «relief» — это базовая плитка, а не её рельефный «близнец»; с «relief» — рельефный (решение Вита 03.12.2026)
+    if (!feat.includes('relief') && hits.some((r) => this.twins.get(r.article) === 'b')) hits = hits.filter((r) => this.twins.get(r.article) !== 'r');
+    else if (feat.includes('relief') && hits.some((r) => this.twins.get(r.article) === 'r')) hits = hits.filter((r) => this.twins.get(r.article) !== 'b');
     feat = K.normFeat(feat, hits);
     if (hits.length && !feat.some((x) => K.SURFACE_VALUES.includes(x))) { const sf = K.surfOf(hits); if (sf.length) { feat = sf.concat(feat); why.push(`дописал поверхность «${K.showFeat(sf.join(' '))}» — по таблице`); } }
     // другие коллекции в скобках: один цвет / один формат / поверхность той коллекции — дописываем (решение Вита 30.11 и 01.12.2026)
@@ -524,7 +529,7 @@ class Planner {
           if (!fsz) continue;
           const osz = old ? await images.size(path.join(this.dir, old.file)) : null;
           const job = images.photoJob(fsz, { need, old: osz });
-          const name = K.productPhotoName(r, this.colorOf(r));
+          const name = K.productPhotoName(r, this.colorOf(r), { relief: this.twins.get(r.article) === 'r' });
           const t = this.item(fr.file, 'photo', { action: 'fromFace', name, article: r.article, dpi: 64, job, faceItem: fr.item ? fr.item.id : null, faceRel: fr.rel ? [folder, fr.rel] : null, frame: fr.n, why: [`из текстуры ${folder}/fr${fr.n}: ${job.nw}×${job.nh}` + (job.rot ? ', повёрнута как старое фото' : '')] });
           t.srcName = `${SUB.face}/${folder}/…_fr${fr.n}`;
           if (job.skip) { t.error = job.skip; t.soft = true; continue; }
