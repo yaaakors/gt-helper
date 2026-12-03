@@ -125,11 +125,15 @@ async function run(p, f, dest, root) {
         await fsp.copyFile(src, to);
         await fsp.utimes(to, s.atime, s.mtime);
         res.copied++; res.bytes += s.size;
-      } catch (e) { res.failed.push(`${path.basename(src)}: ${String(e.message || e).split('\n')[0]}`); }
+      } catch (e) {
+        try { await fsp.unlink(to); } catch { /* */ }
+        if (!(await require('./folders').reachable(path.dirname(src), 6000))) { res.failed.push('пропала сеть (VPN?) — остановился; нажмите «Повторить», уже скопированное повторно не копируется'); res.stopped = true; return; }
+        res.failed.push(`${path.basename(src)}: ${String(e.message || e).split('\n')[0]}`);
+      }
     }
   };
-  for (const it of sel.own) await put(it, 'Свої');
-  for (const it of sel.others) await put(it, 'З інших колекцій');
+  for (const it of sel.own) { if (res.stopped) break; await put(it, 'Свої'); }
+  for (const it of sel.others) { if (res.stopped) break; await put(it, 'З інших колекцій'); }
   return res;
 }
 

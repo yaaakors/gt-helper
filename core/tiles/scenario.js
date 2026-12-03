@@ -45,7 +45,7 @@ class TileChat {
     if (!text && !(files && files.length)) return [];
     try {
       if (files && files.length) { this.awaiting = null; this.draft = null; return await this.handleFiles(text, files); }
-      if (this.held && Date.now() - this.held.time < 15 * 60 * 1000 && !/^(отмена|отмени|стоп|не надо)$/iu.test(text) && text.split(/\s+/).length <= 8) { const h = this.held; this.held = null; if (source.configured(this.store)) return await this.planImages(await source.load(this.store), (h.text ? h.text + ' ' : '') + text, h.files); }
+      if (this.held && Date.now() - this.held.time < (this.held.net ? 8 * 3600 * 1000 : 15 * 60 * 1000) && !/^(отмена|отмени|стоп|не надо)$/iu.test(text) && text.split(/\s+/).length <= 8) { const h = this.held; this.held = null; if (source.configured(this.store)) return await this.planImages(await source.load(this.store), (h.text ? h.text + ' ' : '') + text, h.files); }
       this.held = null;
       // кнопка «Добавить <артикул>» после проверки выпуска
       const pick = /^Добавить ([\p{L}\d]+)$/u.exec(text);
@@ -424,6 +424,7 @@ class TileChat {
     if (!coll) return [this.msg('Для какой коллекции собрать визуализации? Например: «подборка визуализаций Lugano».')];
     const root = this.store.get('catalogRoot');
     if (!root) return [this.msg('В Настройках не указана папка каталога на сети.', { kind: 'warn' })];
+    if (!(await folders.reachable(root))) return [this.msg(`Нет доступа к сетевой папке (${root}) — похоже, отключился VPN. Подключитесь и напишите команду ещё раз.`, { kind: 'warn' })];
     const ix = await folders.index(root);
     if (!ix) return [this.msg(`Сетевая папка сейчас недоступна (${root}).`, { kind: 'bad' })];
     const low = String(text).toLowerCase();
@@ -450,6 +451,7 @@ class TileChat {
     const G = require('./gather');
     const f = Object.assign({}, plan.f, (opts && opts.gather) || {});
     const dest = (opts && opts.gather && opts.gather.dest) || plan.dest;
+    if (!(await folders.reachable(plan.root))) return [this.msg('Нет доступа к сетевой папке — похоже, отключился VPN. Подключитесь и нажмите «Выполнить» ещё раз.', { kind: 'warn' })];
     let r;
     try { r = await G.run(plan.full, f, dest, plan.root); } catch (e) { return [this.msg('Не получилось: ' + (e.message || e), { kind: 'bad' })]; }
     const sel = G.select(plan.full, f);
@@ -477,6 +479,11 @@ class TileChat {
     this.held = null;
     const root = this.store.get('catalogRoot');
     if (!root) return [this.msg('В Настройках не указана папка каталога на сети — положить картинки некуда.', { kind: 'warn' })];
+    // сеть проверяем каждый раз: список коллекций помнится, а VPN мог отключиться
+    if (!(await folders.reachable(root))) {
+      this.held = { files, text, time: Date.now(), net: true };
+      return [this.msg(`Нет доступа к сетевой папке (${root}) — похоже, отключился VPN. Картинки держу: подключитесь и напишите «повтори» — заново прикладывать не нужно.`, { kind: 'warn' })];
+    }
     const ix = await folders.index(root);
     if (!ix) return [this.msg(`Сетевая папка сейчас недоступна (${root}). Попробуйте позже — картинки приложите ещё раз.`, { kind: 'bad' })];
     // цвета по-английски: учимся по именам фото в каталоге (в фоне, раз в сутки)
@@ -489,6 +496,7 @@ class TileChat {
     const alias = [...new Set([coll.name, names.main(coll.name), ...this.twins().filter((t) => sheet.norm(t.base) === sheet.norm(target)).map((t) => t.name)])].filter((n) => sheet.norm(n) !== sheet.norm(target));
     let p;
     try { p = await add.plan({ model, store: this.store, root, dir: found.dir, parent: found.parent, collName: target, alias, hints: this.hints || {} }, files, text); } catch (e) {
+      if (e.net) { this.held = { files, text, time: Date.now(), net: true }; return [this.msg('Нет доступа к папке коллекции — похоже, отключился VPN. Картинки держу: подключитесь и напишите «повтори».', { kind: 'warn' })]; }
       this.journal.add('failed', 'План раскладки картинок', { error: String(e.stack || e) });
       return [this.msg('Не смог составить план: ' + (e.message || e), { kind: 'bad' })];
     }
@@ -512,6 +520,7 @@ class TileChat {
   /** Выполнить план картинок: добавить, оптимизировать, журнал переименований, отчёт */
   async runImages(plan, opts) {
     const add = require('./addimages'); const fs = require('fs');
+    if (!(await folders.reachable(plan.dir))) return [this.msg('Нет доступа к сетевой папке — похоже, отключился VPN. Ничего не делал. Подключитесь и нажмите «Выполнить» ещё раз — план сохранён.', { kind: 'warn' })];
     const tools = this.store.get('katalogTools') || 'C:\\OSPanel\\home\\gt.local\\tools\\katalog';
     const stamp = () => { const d = new Date(); const p2 = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}`; };
     const env = {
@@ -550,6 +559,7 @@ class TileChat {
     if (r.failed.length) this.journal.add('failed', 'Добавление картинок', { failed: r.failed, dir: plan.dir });
     plan.status = r.failed.length ? 'failed' : 'done';
     const tail = '\n\nЗапустите gt-files.bat → 1 для проверки.' + (r.journal.length ? ' Были переименования — откройте каталоги в InDesign и запустите GT_relink.' : '');
+    if (r.stopped) return [this.msg(`Пропала сеть (VPN?) — остановился. Сделано: ${r.added.length}, остальное не трогал, недописанных файлов не оставил. Подключитесь и нажмите «Повторить» — сделанное не повторится.` + tail, { results, kind: 'warn', planUpdate: { id: plan.id, status: plan.status } })];
     return [this.msg((r.failed.length ? 'Сделано не всё — причины ниже. Исправьте и нажмите «Повторить»: уже сделанное не повторится.' : 'Готово.') + tail, { results, kind: r.failed.length ? 'bad' : 'ok', planUpdate: { id: plan.id, status: plan.status } })];
   }
 

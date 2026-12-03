@@ -96,6 +96,16 @@ async function index(root, fresh) {
   return idx && idx.root === root ? idx : null;
 }
 const reset = () => { idx = null; };
+/**
+ * Доступна ли сетевая папка прямо сейчас (VPN бывает отключается). Без сети Windows может «думать» до минуты —
+ * ждём не дольше ms. Кэш списка коллекций сеть не проверяет, поэтому перед работой с файлами — только через эту проверку.
+ */
+async function reachable(dir, ms) {
+  if (!dir) return false;
+  let t; const timeout = new Promise((r) => { t = setTimeout(() => r(false), ms || 8000); });
+  const probe = fs.promises.readdir(dir).then(() => true, () => false);
+  const ok = await Promise.race([probe, timeout]); clearTimeout(t); return ok;
+}
 /** Папка коллекции по указателю: {parent, name, dir} или null */
 function find(ix, collection) { const e = ix && ix.map.get(squash(collection)); return e ? Object.assign({ dir: path.join(ix.root, e.parent, e.name) }, e) : null; }
 /** Картинки в папке (только сама папка, без вложенных) */
@@ -138,4 +148,4 @@ function ensureCollection(root, brand, collection) {
   }
   return { base, created, existed };
 }
-module.exports = { subdirs: adirs, index, reset, find, images, productPhotos, renders, brands, matchBrand, findCollection, missingSubs, defaultParent, collectionPaths, ensureCollection, SUBDIRS };
+module.exports = { reachable, subdirs: adirs, index, reset, find, images, productPhotos, renders, brands, matchBrand, findCollection, missingSubs, defaultParent, collectionPaths, ensureCollection, SUBDIRS };

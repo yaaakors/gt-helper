@@ -67,7 +67,10 @@ class Planner {
   constructor(ctx) { Object.assign(this, ctx); this.items = []; this.renames = []; this.mkdirs = []; this.warnings = []; this.taken = new Set(); }
 
   async scan() {
-    const dir = this.dir; const all = await entries(dir);
+    const dir = this.dir;
+    // папку коллекции читаем строго: нет доступа (VPN отключился) — не делаем вид, что папка пустая
+    try { await fsp.readdir(dir); } catch (e) { const err = new Error(`нет доступа к папке коллекции (${dir}) — похоже, пропала сеть или VPN`); err.net = true; throw err; }
+    const all = await entries(dir);
     this.rootFiles = all.filter((e) => !e.dir).map((e) => e.name);
     this.sub = {}; // вид → фактическое имя папки (или null)
     for (const e of all.filter((x) => x.dir)) {
@@ -607,7 +610,8 @@ async function run(planObj, opts, env) {
   const cleaned = cleanArchive(env.root, env.archiveDays === undefined ? 30 : Number(env.archiveDays));
   if (cleaned) res.notes.push(`Общий архив «${K.DIR.common}»: удалил папки старше ${env.archiveDays === undefined ? 30 : env.archiveDays} дней — ${cleaned}`);
   const J = (from, to, made) => res.journal.push({ from: netPath(from, env.root, env.netRoot), to: netPath(to, env.root, env.netRoot), made: (made || []).map((m) => netPath(m, env.root, env.netRoot)) });
-  const mk = (d) => { const made = []; let cur = d; const chain = []; while (!fs.existsSync(cur)) { chain.unshift(cur); cur = path.dirname(cur); } for (const c of chain) { fs.mkdirSync(c); made.push(c); res.made.push(c); } return made; };
+  // папки создаём только внутри существующей папки коллекции: её нет — значит пропала сеть, а не «надо создать» (иначе можно создать каталог заново)
+  const mk = (d) => { if (!fs.existsSync(planObj.dir)) { const e = new Error('нет папки коллекции — пропала сеть (VPN?)'); e.net = true; throw e; } const made = []; let cur = d; const chain = []; while (!fs.existsSync(cur)) { chain.unshift(cur); cur = path.dirname(cur); } for (const c of chain) { fs.mkdirSync(c); made.push(c); res.made.push(c); } return made; };
   // 1. служебные папки: правильные названия
   for (const r of planObj.renames.filter((x) => x.dir && !x.done)) {
     if (!fs.existsSync(r.from) && fs.existsSync(r.to)) { r.done = true; continue; }
@@ -616,6 +620,7 @@ async function run(planObj, opts, env) {
   for (const d of planObj.mkdirs) { try { mk(d); } catch (e) { res.failed.push(`папка ${path.basename(d)}: ${e.message}`); } }
   const byId = new Map(planObj.items.map((i) => [i.id, i]));
   const order = planObj.items.slice().sort((a, b) => (a.action === 'fromFace') - (b.action === 'fromFace')); // фото из текстур — после текстур
+  let cur = null; // временный файл, который сейчас пишется
   for (const it of order) {
     if (it.done || it.error) continue;
     if (it.optional && skip.has(it.id)) { res.skipped.push(`${it.name}: не выбрано`); continue; }
@@ -651,10 +656,11 @@ async function run(planObj, opts, env) {
           if (K.low(it.replaceScene) !== K.low(name)) J(oldAbs, path.join(dir, name));
         }
       }
-      // заменяемый файл с тем же именем: сначала делаем новый во временное имя, потом старый — в «Архів»
+      // всегда пишем во временное имя и только целиком переименовываем: если сеть пропадёт посреди записи, недописанный файл не останется под настоящим именем
       const oldAbs = it.replace ? path.join(planObj.dir, it.replace) : null;
-      const out = oldAbs && fs.existsSync(oldAbs) ? dest + '.~gtnew' : dest;
-      if (out === dest && fs.existsSync(dest)) throw new Error('файл с таким именем уже есть — не перезаписываю');
+      const out = dest + '.~gtnew'; cur = out;
+      try { fs.unlinkSync(out); } catch { /* хвоста от прошлой попытки нет */ }
+      if (!(oldAbs && fs.existsSync(oldAbs)) && fs.existsSync(dest)) throw new Error('файл с таким именем уже есть — не перезаписываю');
       if (it.action === 'fromFace') {
         const faceFile = it.faceItem ? (byId.get(it.faceItem) || {}).destPath : it.faceRel ? path.join(planObj.dir, K.DIR.faces, it.faceRel[0], it.faceRel[1]) : it.src;
         if (!faceFile || !fs.existsSync(faceFile)) throw new Error('текстура не добавилась — фото не делаю');
@@ -667,7 +673,10 @@ async function run(planObj, opts, env) {
         const keep = archPath(dest, env.root);
         await images.save(it.src, keep, 'face');
         try {
-          const u = await upscale.upscale(it.src, out, it.upscale.nw, it.upscale.nh, env.progress && ((f) => env.progress(`увеличиваю ${name}: ${Math.round(f * 100)}%`)));
+          // увеличиваем на своём компьютере (это долго), на сеть — только готовый файл: так меньше шансов попасть на обрыв VPN
+          const tmp = path.join(require('os').tmpdir(), 'gt-upscale-' + Date.now().toString(36) + '.jpg');
+          const u = await upscale.upscale(it.src, tmp, it.upscale.nw, it.upscale.nh, env.progress && ((f) => env.progress(`увеличиваю ${name}: ${Math.round(f * 100)}%`)));
+          try { fs.copyFileSync(tmp, out); } finally { try { fs.unlinkSync(tmp); } catch { /* */ } }
           res.notes.push(`${name}: увеличена до ${it.upscale.nw}×${it.upscale.nh}` + (u.ep === 'dml' ? ' (на видеокарте)' : ''));
         } catch (e) {
           // не вышло увеличить — кладём как есть и пишем в список для Photoshop (как gt-files → 7)
@@ -680,16 +689,19 @@ async function run(planObj, opts, env) {
         const r = await images.save(it.src, out, it.kind);
         if (r.warn) res.notes.push(`${name}: ${r.note}`);
       }
-      if (out !== dest) {
+      if (oldAbs && fs.existsSync(oldAbs)) {
         toArchive(oldAbs, env.root); res.archived.push(`${it.replace} → ${K.DIR.common}`);
         if (K.low(it.replace) !== K.low(name)) J(oldAbs, dest);
-        if (fs.existsSync(dest)) { fs.unlinkSync(out); throw new Error('файл с таким именем уже есть — не перезаписываю'); }
-        fs.renameSync(out, dest);
       }
+      if (fs.existsSync(dest)) { fs.unlinkSync(out); throw new Error('файл с таким именем уже есть — не перезаписываю'); }
+      fs.renameSync(out, dest); cur = null;
       if (!fs.existsSync(dest) || !fs.statSync(dest).size) throw new Error('файл в папке не появился');
       it.done = true; it.destPath = dest; it.finalName = name; void made;
       res.added.push({ kind: it.kind, name, dir });
     } catch (e) {
+      if (cur) { try { fs.unlinkSync(cur); } catch { /* сети нет — уберём при следующей попытке */ } cur = null; }
+      // пропала сеть — дальше не идём: остальные файлы не трогаем, «Повторить» продолжит с этого места
+      if (!(await require('./folders').reachable(planObj.dir, 6000))) { res.stopped = true; res.failed.push(`${name}: пропала сеть (VPN?) — остановился`); break; }
       res.failed.push(`${name}: ${String(e.message || e).split('\n')[0]}`);
     }
   }
