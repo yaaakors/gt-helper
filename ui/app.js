@@ -39,9 +39,35 @@ function scrollChat() { chatBox.scrollTop = chatBox.scrollHeight; }
 function planCard(plan) {
   const card = el('div', { class: 'card plan' });
   const choice = {}; const pick = {}; // выбор папки: куда класть коллекцию
-  const imgChoice = { yes: new Set(), skip: new Set(), seen: new Set() }; // картинки: ответы «да» и снятые галочки
+  const imgChoice = { yes: new Set(), skip: new Set(), seen: new Set() };
+  const gatherChoice = {}; // подборка визуализаций: галочки и папка по каждому плану // картинки: ответы «да» и снятые галочки
   const draw = () => {
     card.textContent = '';
+    if (plan.mode === 'gather') {
+      const live = plan.status === 'pending' || plan.status === 'failed';
+      const g = gatherChoice[plan.id] = gatherChoice[plan.id] || { print: !!plan.f.print, live: !!plan.f.live, mainOnly: !!plan.f.mainOnly, dest: plan.dest };
+      const part = el('div', { class: 'part' });
+      const counts = el('div', { class: 'note' });
+      const words = (plan.f.words || []).map((w) => w.toLowerCase().replace(/[^a-z0-9]/g, ''));
+      const ok = (x) => (x.kind === 'render' || g.live) && (!g.mainOnly || x.main) && words.every((w) => x.name.toLowerCase().replace(/[^a-z0-9]/g, '').includes(w));
+      const recount = () => {
+        const own = plan.own.filter(ok); const oth = plan.others.filter(ok);
+        const by = {}; for (const x of oth) by[x.from] = (by[x.from] || 0) + 1;
+        const pr = own.concat(oth).reduce((n, x) => n + (g.print ? x.print : 0), 0);
+        counts.textContent = `Свои: ${own.length}. Из других коллекций: ${oth.length}` + (oth.length ? ' — ' + Object.entries(by).map(([k, v]) => `${k} ${v}`).join(', ') : '') + (pr ? `. TIF/PSD к ним: ${pr}` : '') + (words.length ? `. Фильтр: ${plan.f.words.join(', ')}` : '');
+      };
+      part.append(el('h3', { text: `Визуализации ${plan.coll}` }), counts);
+      const box = (key, label) => { const cb = el('input', { type: 'checkbox' }); cb.checked = !!g[key]; cb.disabled = !live; cb.onchange = () => { g[key] = cb.checked; recount(); }; return el('label', { class: 'note' }, cb, ' ' + label); };
+      part.append(box('print', 'з TIF/PSD для друку (весят много)'), box('live', 'живі фото'), box('mainOnly', 'только main'));
+      const destEl = el('div', { class: 'path', text: g.dest });
+      part.append(el('div', { class: 'more', text: 'Куда (внутри будут «Свої» и «З інших колекцій»):' }), destEl);
+      if (live) part.append(el('button', { class: 'btn', text: 'Другая папка…', onclick: async () => { const d = await api.settings.pick('gatherDir'); if (d) { g.dest = d + '\\' + plan.coll + ' — візуалізації'; destEl.textContent = g.dest; } } }));
+      const sample = plan.others.slice(0, 8).map((x) => `${x.from}/Рендери/${x.name}`);
+      if (sample.length) part.append(el('div', { class: 'more', text: 'Из других коллекций, например: ' + sample.join('; ') }));
+      part.append(el('div', { class: 'note', text: 'Файлы в Katalog_optimize не переношу и не переименовываю — только копирую. Такой же файл уже есть в подборке — пропускаю, другой — заменяю.' }));
+      recount();
+      card.append(part);
+    } else
     if (plan.mode === 'images') {
       const live = plan.status === 'pending' || plan.status === 'failed';
       const KIND = { face: 'текстура', render: 'визуализация', live: 'живое фото', photo: 'фото товара' };
@@ -137,7 +163,7 @@ function planCard(plan) {
     if (plan.status === 'pending' || plan.status === 'failed') {
       const run = el('button', { class: 'btn primary act', text: plan.status === 'failed' ? 'Повторить' : 'Выполнить', onclick: async () => {
         run.disabled = true; run.textContent = 'Выполняю…';
-        try { addMessages(await api.chat.execute(plan.id, { parents: choice, yes: [...imgChoice.yes], skip: [...imgChoice.skip] })); } catch (e) { addMessages([{ from: 'bot', time: new Date().toISOString(), text: 'Ошибка: ' + e.message, kind: 'bad' }]); draw(); }
+        try { addMessages(await api.chat.execute(plan.id, { parents: choice, yes: [...imgChoice.yes], skip: [...imgChoice.skip], gather: gatherChoice[plan.id] })); } catch (e) { addMessages([{ from: 'bot', time: new Date().toISOString(), text: 'Ошибка: ' + e.message, kind: 'bad' }]); draw(); }
       } });
       actions.append(run);
       if (plan.status === 'pending') actions.append(el('button', { class: 'link', text: 'Отмена', onclick: async () => addMessages(await api.chat.cancel(plan.id)) }));

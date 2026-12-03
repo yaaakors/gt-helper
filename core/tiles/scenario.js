@@ -68,6 +68,8 @@ class TileChat {
       if (/^(спасибо|благодарю|дякую|спс|ок|окей|хорошо|понял|ясно|добре|зрозум[іи]ло)[\s!.,)]*$/iu.test(text)) return [this.msg('Пожалуйста. Если что-то нужно — пишите.')];
       if (!source.configured(this.store)) return [this.msg(source.kind(this.store) === 'db' ? 'В Настройках выбран источник «База», а она пока пустая. Переключите «Характеристики» обратно на Google Таблицу.' : 'Сначала укажите в Настройках, где лежат характеристики: Excel-файл или Google Таблица.', { kind: 'warn' })];
       const model = await source.load(this.store);
+      // «подборка визуализаций Lugano», «собери рендеры Lugano с tif и живыми фото» (ЗАДАЧА-подборка-визуализаций.md)
+      if (/подб[оі]рк|(?:собер|збер)\p{L}*\s+(?:все\s+|вс[іе]\s+)?(?:визуал|візуал|рендер)/iu.test(text)) return await this.planGather(model, text);
       // «когда выпускался 97742», «история выпусков Kassel»
       if (/когда\s+(в\s+посл\S*\s+раз\s+)?выпуск|истори\S*\s+выпуск|посл\S*\s+выпуск|коли\s+випуск/iu.test(text)) {
         const rel = this.releases(); const tokens = text.split(/[\s,;]+/);
@@ -412,6 +414,49 @@ class TileChat {
     // 5. неточно — только по тому, что осталось от подписи после служебных слов (кириллицей, с опечаткой)
     if (clean.length >= 4) { const lab = names.labels(all.map((c) => c.name)); const hit = names.find(clean, [...lab.keys()]); if (hit) return model.collections.get(sheet.norm(lab.get(hit))); }
     return null;
+  }
+
+  /** Подборка визуализаций коллекции: свои + из других коллекций, где она в скобках. Копия в отдельную папку, не в каталог */
+  async planGather(model, text) {
+    const G = require('./gather');
+    const clean = String(text).replace(/(?<![\p{L}])(подб[оі]рк\p{L}*|собер\p{L}*|збер\p{L}*|визуал\p{L}*|візуал\p{L}*|рендер\p{L}*|с|з|и|і|та|tif\p{L}*|psd|для|печат\p{L}*|друку|жив\p{L}*|фото|только|тільки|лише|главн\p{L}*|головн\p{L}*|main|цвет\p{L}*|колір|кольор\p{L}*|формат\p{L}*)(?![\p{L}])/giu, ' ');
+    const coll = this.collFromImages(model, clean, []);
+    if (!coll) return [this.msg('Для какой коллекции собрать визуализации? Например: «подборка визуализаций Lugano».')];
+    const root = this.store.get('catalogRoot');
+    if (!root) return [this.msg('В Настройках не указана папка каталога на сети.', { kind: 'warn' })];
+    const ix = await folders.index(root);
+    if (!ix) return [this.msg(`Сетевая папка сейчас недоступна (${root}).`, { kind: 'bad' })];
+    const low = String(text).toLowerCase();
+    const f = {
+      print: /tif|psd|печат|друк/.test(low),
+      live: /жив/.test(low),
+      mainOnly: /(только|тільки|лише)\s+(main|главн|головн)/.test(low),
+      words: [...(String(text).match(/(?:цвет\p{L}*|колір|кольор\p{L}*)\s+([a-z][a-z ]*[a-z])/iu) || [, ''])[1].split(/\s+/).filter(Boolean), ...K.allFmts(text).map((x) => x.w + 'x' + x.h)],
+    };
+    const name = names.main(coll.name);
+    let p; try { p = await G.plan({ ix, model, coll: coll.name, root }); } catch (e) { this.journal.add('failed', 'Подборка визуализаций', { error: String(e.stack || e) }); return [this.msg('Не смог собрать список: ' + (e.message || e), { kind: 'bad' })]; }
+    let desktop = path.join(require('os').homedir(), 'Desktop');
+    try { desktop = require('electron').app.getPath('desktop'); } catch { /* запуск без Electron */ }
+    const slim = (x) => ({ name: x.name, from: x.from, kind: x.kind, main: x.main, print: x.print.length, file: x.file });
+    const plan = { id: uid(), mode: 'gather', status: 'pending', coll: name, root, f, dest: path.join(desktop, `${name} — візуалізації`),
+      own: p.own.map(slim), others: p.others.map(slim), byColl: p.byColl, full: p };
+    this.plans.set(plan.id, plan);
+    if (!p.own.length && !p.others.length) { plan.status = 'cancelled'; return [this.msg(`Визуализаций ${name} не нашёл — ни в её папке «Рендери», ни в скобках у других коллекций.`, { kind: 'warn' })]; }
+    const view = Object.assign({}, plan); delete view.full;
+    return [this.msg(`Подборка визуализаций ${name}. Файлы в каталоге не трогаю — копирую в отдельную папку:`, { plan: view })];
+  }
+
+  async runGather(plan, opts) {
+    const G = require('./gather');
+    const f = Object.assign({}, plan.f, (opts && opts.gather) || {});
+    const dest = (opts && opts.gather && opts.gather.dest) || plan.dest;
+    let r;
+    try { r = await G.run(plan.full, f, dest, plan.root); } catch (e) { return [this.msg('Не получилось: ' + (e.message || e), { kind: 'bad' })]; }
+    const sel = G.select(plan.full, f);
+    const results = [{ ok: true, text: `Скопировано файлов: ${r.copied} (${(r.bytes / 1048576).toFixed(1).replace('.', ',')} МБ) — своих ${sel.own.length}, из других коллекций ${sel.others.length}` + (r.same ? `; уже были такие же — ${r.same}` : ''), open: dest }];
+    for (const x of r.failed) results.push({ ok: false, text: x });
+    plan.status = r.failed.length ? 'failed' : 'done';
+    return [this.msg(r.failed.length ? 'Скопировано не всё — причины ниже.' : `Готово. Подборка: ${dest}`, { results, kind: r.failed.length ? 'bad' : 'ok', planUpdate: { id: plan.id, status: plan.status } })];
   }
 
   /** Картинки из чата → план по правилам Katalog_optimize: имена, проверки, размеры (core/tiles/addimages.js) */
@@ -775,6 +820,7 @@ class TileChat {
     if (!plan || !['pending', 'failed'].includes(plan.status)) return [this.msg('Этот план уже не действует. Напишите команду заново.')];
     const results = []; const backupDir = this.store.file('backups');
     if (plan.mode === 'images') return await this.runImages(plan, opts);
+    if (plan.mode === 'gather') return await this.runGather(plan, opts);
     if (plan.mode === 'files') {
       const fs = require('fs');
       try { fs.mkdirSync(plan.dir, { recursive: true }); } catch (e) { /* ниже будет понятная ошибка по каждому файлу */ }
@@ -871,6 +917,7 @@ const HELP = [
   '• Показать: «что есть по 89192», «покажи картинку 89192», «покажи визуализации по Alpina Wood»',
   '• Файлы: перетащите в чат файл выпуска плитки — проверю, нет ли новых артикулов; файл упаковочных данных — сверю и обновлю упаковку. К файлу можно дописать, что сделать.',
   '• Файл характеристик: перетащите Excel в том же виде, что таблица (например, от технолога), — покажу, чем отличается, и внесу после «Выполнить». Пустые ячейки файла ничего не стирают',
+  '• Подборка визуализаций: «подборка визуализаций Lugano» — свои рендеры и рендеры других коллекций, где Lugano в скобках, копией в папку на рабочем столе (можно «с tif», «и живые фото», «только main»)',
   '• Картинки (можно архивом ZIP или RAR): перетащите в чат и подпишите «фейсы в Kassel», «рендеры в Kassel 600x600 main», «живые фото в Kassel» или «фото товара 81258» — назову по правилам Katalog_optimize, проверю по таблице и размеру, покажу «было → станет». Малые текстуры увеличу сам (модель SwinIR, без Photoshop). Цвет по-английски можно подсказать: «81258 цвет light grey»',
   '• История выпусков: «когда выпускался 97742», «история выпусков Kassel» — собирается из файлов выпуска, которые вы перетаскиваете в чат',
   '• Записать задачу:\n  «задача: отправить файл технологу #плитка»',
