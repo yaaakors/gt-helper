@@ -70,6 +70,11 @@ class TileChat {
       const model = await source.load(this.store);
       // «подборка визуализаций Lugano», «собери рендеры Lugano с tif и живыми фото» (ЗАДАЧА-подборка-визуализаций.md)
       if (/подб[оі]рк|(?:собер|збер)\p{L}*\s+(?:все\s+|вс[іе]\s+)?(?:визуал|візуал|рендер)/iu.test(text)) return await this.planGather(model, text);
+      // «заполни последний выпуск» — дозаполнить «Останній випуск» из накопленной истории
+      if (/(заполн|обнов|запиш|онов|заповн)\p{L}*\s+(дат\p{L}*\s+)?(последн|останн)\p{L}*\s+випуск|(заполн|обнов|запиш|онов|заповн)\p{L}*\s+(дат\p{L}*\s+)?(последн|останн)\p{L}*\s+выпуск/iu.test(text)) {
+        const m = this.lastReleasePlan(model, null);
+        return [m || this.msg(model.cols.lastRelease ? 'Всё уже записано: в «Останній випуск» стоят самые поздние даты из истории выпусков.' : 'В характеристиках нет колонки «Останній випуск».')];
+      }
       // «когда выпускался 97742», «история выпусков Kassel»
       if (/когда\s+(в\s+посл\S*\s+раз\s+)?выпуск|истори\S*\s+выпуск|посл\S*\s+выпуск|коли\s+випуск/iu.test(text)) {
         const rel = this.releases(); const tokens = text.split(/[\s,;]+/);
@@ -335,17 +340,10 @@ class TileChat {
         out.push(this.msg(head + `Новых артикулов — ${list.length}:\n\n` + list.map((x) => `${x.collection} - ${x.article} - ${x.name}`).join('\n') + '\n\nМогу завести их в характеристики — нажмите кнопку, покажу план.', { options: list.slice(0, 12).map((x) => 'Добавить ' + x.article), results: histRes }));
       }
     }
-    if (releases.length && this._first && this._first.size) {
-      // артикул был в характеристиках без даты выпуска и впервые встретился в файле выпуска → проставить год и месяц
-      const list = [...this._first.values()]; this._first = null;
-      const mm = (r) => String(r.month).padStart(2, '0') + '.' + r.year;
-      const fields = (r) => (model.cols.month ? { year: String(r.year), month: String(r.month) } : { year: String(r.year) });
-      const view = list.map((x) => ({ article: x.article, collection: x.collection, rows: Object.entries(fields(x.release)).map(([k, v]) => ({ key: k, label: this.label(model, k), from: '', value: v })) }));
-      const plan = { id: uid(), mode: 'update', status: 'pending', warnings: [], changes: list.map((x) => ({ article: x.article, fields: fields(x.release) })), view, target: source.title(this.store) };
-      if (!model.cols.month) plan.warnings.push('В характеристиках нет колонки «Місяць випуску» — запишу только год. Добавьте такую колонку рядом с «Рік випуску SKU», и я буду писать месяц.');
-      if (releases.some((r) => r.date.from === 'file')) plan.warnings.push('В имени файла выпуска нет даты (жду вид «Выпуск 12_11») — взял дату самого файла. Проверьте месяц.');
-      this.plans.set(plan.id, plan);
-      out.push(this.msg(`Впервые в выпуске — артикулов: ${list.length} (${list.map((x) => x.article).join(', ')}). До сих пор они были без даты выпуска. Проставлю ${[...new Set(list.map((x) => mm(x.release)))].join(', ')}:`, { plan }));
+    if (releases.length) {
+      const lp = this.lastReleasePlan(model, this._first); this._first = null;
+      if (lp && releases.some((r) => r.date.from === 'file')) lp.plan.warnings.push('В имени файла выпуска нет даты (жду вид «Выпуск 12_11») — взял дату самого файла. Проверьте дату.');
+      if (lp) out.push(lp);
     }
     for (const pk of packs) {
       let d;
@@ -414,6 +412,34 @@ class TileChat {
     // 5. неточно — только по тому, что осталось от подписи после служебных слов (кириллицей, с опечаткой)
     if (clean.length >= 4) { const lab = names.labels(all.map((c) => c.name)); const hit = names.find(clean, [...lab.keys()]); if (hit) return model.collections.get(sheet.norm(lab.get(hit))); }
     return null;
+  }
+
+  /**
+   * Даты выпуска в таблицу (решение Вита 03.12.2026: все данные — в таблице).
+   * «Рік/Місяць випуску» — первый выпуск: ставим, только если пусто. «Останній випуск» (ДД.ММ.ГГГГ) — самая поздняя дата
+   * из истории выпусков (все файлы выпуска, что бросали в чат); меняем, если в истории дата позже. Один план на всё.
+   */
+  lastReleasePlan(model, first) {
+    const rel = this.releases(); const latest = new Map();
+    for (const x of rel.all()) { if (!x.first) continue; const k = String(x.article).toLowerCase(); if (!latest.has(k) || x.date > latest.get(k)) latest.set(k, x.date); }
+    const dmy = (iso) => { const [y, m, d] = iso.split('-'); return `${d}.${m}.${y}`; };
+    const iso = (v) => { const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(String(v || '').trim()); return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : ''; };
+    const changes = new Map();
+    const add = (article, k, v) => { const key = String(article).toLowerCase(); if (!changes.has(key)) changes.set(key, { article, fields: {} }); changes.get(key).fields[k] = v; };
+    for (const x of (first ? first.values() : [])) { add(x.article, 'year', String(x.release.year)); if (model.cols.month) add(x.article, 'month', String(x.release.month)); }
+    if (model.cols.lastRelease) {
+      for (const [k, d] of latest) { const rec = model.byArticle.get(k); if (!rec) continue; const cur = iso(rec.lastRelease); if (!cur || d > cur) add(rec.article, 'lastRelease', dmy(d)); }
+    }
+    if (!changes.size) return null;
+    const list = [...changes.values()];
+    const view = list.map((c) => { const rec = model.byArticle.get(c.article.toLowerCase()); return { article: c.article, collection: rec ? rec.collection : '', rows: Object.entries(c.fields).map(([k, v]) => ({ key: k, label: this.label(model, k), from: k === 'lastRelease' && rec && rec.lastRelease ? rec.lastRelease : '', value: v })) }; });
+    const plan = { id: uid(), mode: 'update', status: 'pending', warnings: [], changes: list, view, target: source.title(this.store) };
+    if (!model.cols.month && first && first.size) plan.warnings.push('В характеристиках нет колонки «Місяць випуску» — запишу только год.');
+    if (!model.cols.lastRelease) plan.warnings.push('В характеристиках нет колонки «Останній випуск» — добавьте её рядом с «Рік випуску SKU», и я буду писать дату последнего выпуска.');
+    this.plans.set(plan.id, plan);
+    const nFirst = list.filter((c) => c.fields.year).length; const nLast = list.filter((c) => c.fields.lastRelease).length;
+    const parts = []; if (nFirst) parts.push(`первый выпуск (год и месяц) — ${nFirst}`); if (nLast) parts.push(`последний выпуск — ${nLast}`);
+    return this.msg(`Даты выпуска в характеристики: ${parts.join(', ')}. Последний выпуск беру из истории всех файлов выпуска, что вы присылали:`, { plan });
   }
 
   /** Подборка визуализаций коллекции: свои + из других коллекций, где она в скобках. Копия в отдельную папку, не в каталог */
@@ -661,6 +687,7 @@ class TileChat {
             if (!model.cols[k]) continue;
             if (k === 'colorGroup' && sheet.norm(rec.colorGroup) === sheet.norm(rec.color)) continue; // группа = цвет — не повторяем
             if (k === 'year') { const rl = this.releases().of(rec.article); if (rl.length) rows.push({ label: 'Последний выпуск', value: Releases.dmy(rl[0].date) + (rl.length > 1 ? ` (выпусков в истории: ${new Set(rl.map((x) => x.date)).size})` : '') }); }
+            if (k === 'lastRelease') { if (rec.lastRelease) rows.push({ label: 'Последний выпуск', value: rec.lastRelease }); continue; }
             if (k === 'year') { if (rec.year) rows.push({ label: 'Первый выпуск', value: [ru.value('month', rec.month), rec.year].filter(Boolean).join(' ') }); else if (!/^виведен/iu.test(rec.status || '')) rows.push({ label: 'Первый выпуск', value: 'ещё не выпускалась', dim: true }); continue; }
             if (rec[k]) rows.push({ label: CARD_LABELS[k] || ru.label(k), value: ru.value(k, rec[k]) }); else if (WANTED.includes(k)) empty.push(ru.label(k).toLowerCase());
           }
@@ -927,6 +954,7 @@ const HELP = [
   '• Показать: «что есть по 89192», «покажи картинку 89192», «покажи визуализации по Alpina Wood»',
   '• Файлы: перетащите в чат файл выпуска плитки — проверю, нет ли новых артикулов; файл упаковочных данных — сверю и обновлю упаковку. К файлу можно дописать, что сделать.',
   '• Файл характеристик: перетащите Excel в том же виде, что таблица (например, от технолога), — покажу, чем отличается, и внесу после «Выполнить». Пустые ячейки файла ничего не стирают',
+  '• Даты выпуска: файлы выпуска пишут в таблицу первый выпуск (если пусто) и «Останній випуск»; «заполни последний выпуск» — дозаполнить из истории',
   '• Подборка визуализаций: «подборка визуализаций Lugano» — свои рендеры и рендеры других коллекций, где Lugano в скобках, копией в папку на рабочем столе (можно «с tif», «и живые фото», «только main»)',
   '• Картинки (можно архивом ZIP или RAR): перетащите в чат и подпишите «фейсы в Kassel», «рендеры в Kassel 600x600 main», «живые фото в Kassel» или «фото товара 81258» — назову по правилам Katalog_optimize, проверю по таблице и размеру, покажу «было → станет». Малые текстуры увеличу сам (модель SwinIR, без Photoshop). Цвет по-английски можно подсказать: «81258 цвет light grey»',
   '• История выпусков: «когда выпускался 97742», «история выпусков Kassel» — собирается из файлов выпуска, которые вы перетаскиваете в чат',
