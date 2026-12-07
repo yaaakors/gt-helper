@@ -488,15 +488,30 @@ class TileChat {
   }
 
   /** Картинки из чата → план по правилам Katalog_optimize: имена, проверки, размеры (core/tiles/addimages.js) */
-  async planImages(model, text, files) {
+  async planImages(model, text, files, forceColl) {
     this.model = model;
+    // картинки разных коллекций в одном сообщении («Denavar grey …», «Dark rock beige …») — отдельный план на каждую.
+    // Коллекцию файла берём по началу его имени; файл без коллекции в имени идёт с коллекцией из подписи.
+    if (!forceColl && files.length > 1) {
+      const byFile = files.map((f) => this.collFromImages(model, '', [f]));
+      const textColl = this.collFromImages(model, text, []);
+      const known = [...new Set(byFile.filter(Boolean).map((c) => c.name))];
+      if (known.length > 1 || (textColl && known.some((n) => sheet.norm(n) !== sheet.norm(textColl.name)))) {
+        const groups = new Map(); const rest = [];
+        files.forEach((f, i) => { const c = byFile[i] || textColl; if (!c) { rest.push(f); return; } if (!groups.has(c.name)) groups.set(c.name, { coll: c, files: [] }); groups.get(c.name).files.push(f); });
+        const out = [];
+        for (const g of groups.values()) out.push(...await this.planImages(model, text, g.files, g.coll));
+        if (rest.length) { out.push(this.msg(`Ещё ${rest.length} — по имени не понял, к какой коллекции: ${rest.map((f) => path.basename(f)).join(', ')}. Напишите коллекцию — заново прикладывать не нужно.`)); this.held = { files: rest, text, time: Date.now() }; }
+        return out;
+      }
+    }
     const add = require('./addimages');
     const low = String(text || '').toLowerCase();
     // для картинок таблицу всегда читаем свежую; нет связи — берём последнюю и предупреждаем
     let stale = '';
     try { model = await source.load(this.store, true); this.model = model; } catch (e) { stale = 'Не смог прочитать свежую таблицу (' + String(e.message || e).split('\n')[0] + ') — проверяю по последней прочитанной.'; }
     const kind = add.kindFromText(text) || files.map((f) => add.kindFromName(f, model)).find(Boolean);
-    const coll = this.collFromImages(model, text, files);
+    const coll = forceColl || this.collFromImages(model, text, files);
     if (!kind || !coll) {
       this.held = { files, text, time: Date.now() };
       const what = !kind && !coll ? 'что это за картинки и для какой коллекции' : !kind ? 'что это за картинки: фейсы (текстуры), рендеры, живые фото или фото товара' : 'для какой коллекции (в подписи не нашёл названия из характеристик)';
