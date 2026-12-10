@@ -68,7 +68,11 @@ function planCard(plan) {
       recount();
       card.append(part);
     } else
-    if (plan.mode === 'images') {
+    if (plan.mode === 'images' || plan.mode === 'multi') {
+      // несколько коллекций одним планом — одна кнопка «Выполнить»
+      const multi = plan.mode === 'multi'; const list = multi ? plan.parts : [plan];
+      for (const plan of list) {
+      if (multi) card.append(el('div', { class: 'part' }, el('h3', { text: plan.collection })));
       const live = plan.status === 'pending' || plan.status === 'failed';
       const KIND = { face: 'текстура', render: 'визуализация', live: 'живое фото', photo: 'фото товара' };
       if (plan.renames && plan.renames.length) {
@@ -98,13 +102,15 @@ function planCard(plan) {
           part.append(box);
         }
         if (ok.length > 60) part.append(el('div', { class: 'more', text: `…и ещё файлов: ${ok.length - 60}` }));
-        part.append(el('div', { class: 'note', text: 'Картинки не пересжимаю: убираю служебные данные, цветовой профиль оставляю, dpi пишу по правилам (текстуры 100, фото товара 64). Чужие файлы не перезаписываю — заменяемое уходит в общий архив «_Архів» (временно).' }));
+        part.append(el('div', { class: 'note', text: 'Картинки не пересжимаю: убираю служебные данные, цветовой профиль оставляю, dpi пишу 72, как в правилах. Чужие файлы не перезаписываю — заменяемое уходит в общий архив «_Архів» (временно).' }));
         card.append(part);
       }
       if (bad.length) {
         const part = el('div', { class: 'part' }, el('h3', { text: `Не добавлю — ${bad.length}` }));
         for (const it of bad) part.append(el('div', { class: it.soft ? 'note' : 'warnline', text: `${it.srcName}${it.name ? ' → ' + it.name : ''}: ${it.error}` }));
         card.append(part);
+      }
+      if (multi) for (const w of plan.warnings || []) card.append(el('div', { class: 'warnline', text: w }));
       }
     } else
     if (plan.mode === 'files') {

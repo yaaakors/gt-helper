@@ -499,8 +499,20 @@ class TileChat {
       if (known.length > 1 || (textColl && known.some((n) => sheet.norm(n) !== sheet.norm(textColl.name)))) {
         const groups = new Map(); const rest = [];
         files.forEach((f, i) => { const c = byFile[i] || textColl; if (!c) { rest.push(f); return; } if (!groups.has(c.name)) groups.set(c.name, { coll: c, files: [] }); groups.get(c.name).files.push(f); });
-        const out = [];
-        for (const g of groups.values()) out.push(...await this.planImages(model, text, g.files, g.coll));
+        const out = []; const parts = [];
+        for (const g of groups.values()) {
+          for (const m of await this.planImages(model, text, g.files, g.coll)) {
+            if (m.plan && m.plan.mode === 'images' && m.plan.status === 'pending') parts.push(m.plan); else out.push(m);
+          }
+        }
+        // все коллекции — одним планом с одной кнопкой «Выполнить» (просьба Вита 10.12)
+        const COMMON = 'Пока программа добавляет файлы, с папкой коллекции никто не работает: ни gt-files, ни люди.';
+        if (parts.length > 1) {
+          for (const x of parts) { x.warnings = x.warnings.filter((w) => w !== COMMON); this.plans.delete(x.id); }
+          const multi = { id: uid(), mode: 'multi', status: 'pending', parts, warnings: [COMMON.replace('с папкой коллекции', 'с папками этих коллекций')] };
+          this.plans.set(multi.id, multi);
+          out.unshift(this.msg(`Понял. Картинки для коллекций: ${parts.map((x) => x.collection).join(', ')} — сначала проверьте «было → станет»:`, { plan: multi }));
+        } else if (parts.length) out.unshift(this.msg(`Понял. Вот что сделаю с картинками для ${parts[0].collection} — сначала проверьте «было → станет»:`, { plan: parts[0] }));
         if (rest.length) { out.push(this.msg(`Ещё ${rest.length} — по имени не понял, к какой коллекции: ${rest.map((f) => path.basename(f)).join(', ')}. Напишите коллекцию — заново прикладывать не нужно.`)); this.held = { files: rest, text, time: Date.now() }; }
         return out;
       }
@@ -872,6 +884,24 @@ class TileChat {
     if (!plan || !['pending', 'failed'].includes(plan.status)) return [this.msg('Этот план уже не действует. Напишите команду заново.')];
     const results = []; const backupDir = this.store.file('backups');
     if (plan.mode === 'images') return await this.runImages(plan, opts);
+    if (plan.mode === 'multi') {
+      // по очереди, коллекция за коллекцией; выполненное при «Повторить» не повторяется
+      const results = []; let stopped = false; let journalNote = false;
+      for (const part of plan.parts) {
+        if (part.status === 'done') continue;
+        const msgs = await this.runImages(part, opts);
+        const m = msgs[msgs.length - 1] || {};
+        if (part.status !== 'done' && part.status !== 'failed') part.status = 'failed';
+        results.push({ ok: part.status === 'done' ? true : false, text: `${part.collection}: ${part.status === 'done' ? 'готово' : String(m.text || '').split('\n')[0]}` });
+        for (const r of m.results || []) results.push(Object.assign({}, r, { text: `${part.collection} · ${r.text}` }));
+        if (/GT_relink/.test(m.text || '')) journalNote = true;
+        if (/Пропала сеть|Нет доступа/.test(m.text || '')) { stopped = true; break; }
+      }
+      plan.status = plan.parts.every((x) => x.status === 'done') ? 'done' : 'failed';
+      const tail = '\n\nЗапустите gt-files.bat → 1 для проверки.' + (journalNote ? ' Были переименования — откройте каталоги в InDesign и запустите GT_relink.' : '');
+      const head = plan.status === 'done' ? 'Готово.' : stopped ? 'Пропала сеть (VPN?) — остановился. Подключитесь и нажмите «Повторить» — сделанное не повторится.' : 'Сделано не всё — причины ниже. Исправьте и нажмите «Повторить»: уже сделанное не повторится.';
+      return [this.msg(head + tail, { results, kind: plan.status === 'done' ? 'ok' : stopped ? 'warn' : 'bad', planUpdate: { id: plan.id, status: plan.status } })];
+    }
     if (plan.mode === 'gather') return await this.runGather(plan, opts);
     if (plan.mode === 'files') {
       const fs = require('fs');
