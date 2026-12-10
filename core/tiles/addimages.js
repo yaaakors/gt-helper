@@ -426,17 +426,22 @@ class Planner {
       const key = this.keyOf(colors, fmtOut, feat, tags.closeUp, tags.ai, others);
       const pics = existing.filter((x) => /\.(jpe?g|png)$/i.test(x));
       const sameDesc = pics.filter((x) => this.sceneKey(x) === key);
-      let old = null; let how = '';
-      for (const x of sameDesc) if (await images.looksLike(f, path.join(dirAbs, x))) { old = x; how = 'то же описание и очень похожая картинка'; break; }
+      let old = null; let how = ''; let olds = [];
+      // все версии этой картинки (X, X_1, X_2 — то же описание и похожи) — заменяются вместе; другие ракурсы с тем же описанием не похожи и остаются
+      for (const x of sameDesc) if (!this.items.some((o) => (o.replaceAll || [o.replaceScene]).includes(x)) && await images.looksLike(f, path.join(dirAbs, x))) olds.push(x);
+      if (olds.length) { old = olds[0]; how = 'то же описание и очень похожая картинка'; }
       if (!old && this.update) {
         if (sameDesc.length === 1) { old = sameDesc[0]; how = 'то же описание'; }
         else for (const x of pics) if (await images.looksLike(f, path.join(dirAbs, x))) { old = x; how = 'очень похожая картинка'; break; }
       }
-      if (old && !this.items.some((o) => o.replaceScene === old)) {
-        const wasMain = K.hasMain(old) && !live;
-        const canon = K.sceneName({ collection: this.collName, colors, formats: fmtOut, feat, closeUp: tags.closeUp, ai: tags.ai, others: others.map((o) => o.replace(/\s+/g, ' ').trim()), main: (tags.main || wasMain) && !live, live, ext: e });
-        it.replaceScene = old; it.replaceName = canon; it.askYes = !!this.update;
-        it.ask = `Похоже, это новая версия «${old}» (${how}). Заменить? Старая уйдёт в общий архив «${K.DIR.common}», новая встанет на её место: «${canon}»` + (wasMain && !tags.main ? ' — главной останется она' : '');
+      if (old && !this.items.some((o) => (o.replaceAll || [o.replaceScene]).includes(old))) {
+        if (!olds.length) olds = [old];
+        const wasMain = olds.some((x) => K.hasMain(x)) && !live;
+        let canon = K.sceneName({ collection: this.collName, colors, formats: fmtOut, feat, closeUp: tags.closeUp, ai: tags.ai, others: others.map((o) => o.replace(/\s+/g, ' ').trim()), main: (tags.main || wasMain) && !live, live, ext: e });
+        // имя занято другой картинкой (не той, что заменяем) — новая встаёт под именем старой
+        if (existing.some((x) => K.low(x) === K.low(canon)) && !olds.some((x) => K.low(x) === K.low(canon))) canon = K.stem(old) + '.' + e;
+        it.replaceScene = old; it.replaceAll = olds; it.replaceName = canon; it.askYes = !!this.update;
+        it.ask = `Похоже, это новая версия ${olds.map((x) => '«' + x + '»').join(' и ')} (${how}). Заменить? ${olds.length > 1 ? 'Старые уйдут' : 'Старая уйдёт'} в общий архив «${K.DIR.common}», новая встанет на ${olds.length > 1 ? 'их' : 'её'} место: «${canon}»` + (wasMain && !tags.main ? ' — главной останется она' : '');
       }
     }
     if (!isPic) {
@@ -634,7 +639,7 @@ async function run(planObj, opts, env) {
       else { res.skipped.push(`${it.srcName}: ${it.ask.split('?')[0]} — не подтверждено`); continue; }
     }
     const dir = path.join(planObj.dir, it.sub || '', it.folder || '');
-    const dest = path.join(dir, name);
+    let dest = path.join(dir, name);
     try {
       if (env.progress) env.progress(`${KIND_RU[it.kind]}: ${name}`);
       const made = mk(dir);
@@ -647,20 +652,19 @@ async function run(planObj, opts, env) {
           for (const sib of fs.readdirSync(dir)) if (sib !== m && K.stem(sib) === K.stem(m) && !K.isImg(sib)) { const f2 = path.join(dir, sib); const t2 = path.join(dir, K.stem(path.basename(to)) + '.' + K.ext(sib)); if (!fs.existsSync(t2)) { safeRename(f2, t2); J(f2, t2); } }
         }
       }
-      if (it.replaceScene && yes.has(it.id)) {
-        // новая версия рендера/живого фото: старую (и её TIF/PSD) — в «Архів»; для InDesign — журнал старое имя → новое
-        const oldAbs = path.join(dir, it.replaceScene);
-        if (fs.existsSync(oldAbs)) {
-          for (const sib of fs.readdirSync(dir)) if (sib !== it.replaceScene && K.low(K.stem(sib)) === K.low(K.stem(it.replaceScene)) && /\.(tiff?|psd)$/i.test(sib)) { toArchive(path.join(dir, sib), env.root); res.archived.push(`${sib} → ${K.DIR.common}`); }
-          toArchive(oldAbs, env.root); res.archived.push(`${it.replaceScene} → ${K.DIR.common} (заменён новой версией)`);
-          if (K.low(it.replaceScene) !== K.low(name)) J(oldAbs, path.join(dir, name));
-        }
+      // замена версии: какие старые файлы уходят. Имя занято чем-то другим — встаём под имя заменяемой (не затираем чужое)
+      const repl = it.replaceScene && yes.has(it.id) ? (it.replaceAll || [it.replaceScene]).filter((x) => fs.existsSync(path.join(dir, x))) : [];
+      const inRepl = (n) => repl.some((x) => K.low(x) === K.low(n));
+      if (it.replaceScene && yes.has(it.id) && fs.existsSync(dest) && !inRepl(name)) {
+        const alt = repl[0] ? K.stem(repl[0]) + '.' + K.ext(name) : null;
+        if (!alt) throw new Error('файл с таким именем уже есть, а заменяемой старой версии в папке нет — не перезаписываю');
+        name = alt; dest = path.join(dir, name);
       }
       // всегда пишем во временное имя и только целиком переименовываем: если сеть пропадёт посреди записи, недописанный файл не останется под настоящим именем
       const oldAbs = it.replace ? path.join(planObj.dir, it.replace) : null;
       const out = dest + '.~gtnew'; cur = out;
       try { fs.unlinkSync(out); } catch { /* хвоста от прошлой попытки нет */ }
-      if (!(oldAbs && fs.existsSync(oldAbs)) && fs.existsSync(dest)) throw new Error('файл с таким именем уже есть — не перезаписываю');
+      if (!(oldAbs && fs.existsSync(oldAbs)) && !inRepl(name) && fs.existsSync(dest)) throw new Error('файл с таким именем уже есть — не перезаписываю');
       if (it.action === 'fromFace') {
         const faceFile = it.faceItem ? (byId.get(it.faceItem) || {}).destPath : it.faceRel ? path.join(planObj.dir, K.DIR.faces, it.faceRel[0], it.faceRel[1]) : it.src;
         if (!faceFile || !fs.existsSync(faceFile)) throw new Error('текстура не добавилась — фото не делаю');
@@ -692,6 +696,13 @@ async function run(planObj, opts, env) {
       if (oldAbs && fs.existsSync(oldAbs)) {
         toArchive(oldAbs, env.root); res.archived.push(`${it.replace} → ${K.DIR.common}`);
         if (K.low(it.replace) !== K.low(name)) J(oldAbs, dest);
+      }
+      // новая записана целиком — теперь старые версии (и их TIF/PSD) в общий архив; для InDesign — журнал старое имя → новое
+      for (const x of repl) {
+        const xAbs = path.join(dir, x);
+        for (const sib of fs.readdirSync(dir)) if (K.low(sib) !== K.low(x) && K.low(K.stem(sib)) === K.low(K.stem(x)) && /\.(tiff?|psd)$/i.test(sib)) { toArchive(path.join(dir, sib), env.root); res.archived.push(`${sib} → ${K.DIR.common}`); }
+        toArchive(xAbs, env.root); res.archived.push(`${x} → ${K.DIR.common} (заменён новой версией)`);
+        if (K.low(x) !== K.low(name)) J(xAbs, dest);
       }
       if (fs.existsSync(dest)) { fs.unlinkSync(out); throw new Error('файл с таким именем уже есть — не перезаписываю'); }
       fs.renameSync(out, dest); cur = null;
