@@ -31,6 +31,11 @@ let cache = null;
 async function load(cfg, fresh) {
   if (!fresh && cache && cache.url === cfg.url && cache.token === cfg.token && Date.now() - cache.at < 120000) return cache.model;
   const d = await call(cfg, { action: 'read' });
+  // Google иногда сам превращает «09.12.2026» в дату, и она приходит как «2026-12-09T08:00:00.000Z» — возвращаем ДД.ММ.ГГГГ.
+  // +12 ч: полночь в часовом поясе таблицы (любом, от −12 до +12) попадает в тот же день по UTC
+  const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+  const dmy = (v) => { const t = new Date(Date.parse(v) + 12 * 3600 * 1000); const p2 = (n) => String(n).padStart(2, '0'); return `${p2(t.getUTCDate())}.${p2(t.getUTCMonth() + 1)}.${t.getUTCFullYear()}`; };
+  d.values = (d.values || []).map((row) => row.map((v) => (typeof v === 'string' && ISO.test(v) ? dmy(v) : v)));
   const model = modelFromGrid(d.values, d.colors, { sheetName: d.sheet, title: 'Google Таблица', docName: d.name, scriptVersion: d.version, grid: d.values });
   cache = { url: cfg.url, token: cfg.token, at: Date.now(), model };
   return model;
@@ -56,7 +61,8 @@ function cells(model, fields, forUpdate) {
     if (key === 'colorGroup' || !(key in fields)) continue;
     if (forUpdate && key === 'article') continue;
     const v = typed(key, fields[key]);
-    if (v !== null) out[col] = v; else if (forUpdate) out[col] = null;
+    // дата ДД.ММ.ГГГГ — с апострофом впереди, чтобы Google оставил её текстом и не переделал в дату
+    if (v !== null) out[col] = typeof v === 'string' && /^\d{1,2}\.\d{1,2}\.\d{4}$/.test(v) ? "'" + v : v; else if (forUpdate) out[col] = null;
   }
   return out;
 }
