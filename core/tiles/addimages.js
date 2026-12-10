@@ -430,8 +430,11 @@ class Planner {
       // все версии этой картинки (X, X_1, X_2 — то же описание и похожи) — заменяются вместе; другие ракурсы с тем же описанием не похожи и остаются
       for (const x of sameDesc) if (!this.items.some((o) => (o.replaceAll || [o.replaceScene]).includes(x)) && await images.looksLike(f, path.join(dirAbs, x))) olds.push(x);
       if (olds.length) { old = olds[0]; how = 'то же описание и очень похожая картинка'; }
+      let weak = false; // совпало только описание, картинка другая — галочку не ставим, решает человек
       if (!old && this.update) {
-        if (sameDesc.length === 1) { old = sameDesc[0]; how = 'то же описание'; }
+        // «обнови»: та же сцена с тем же описанием. Другие пропорции кадра (комната 4:3 и плита 16:9) — это другая визуализация, не версия
+        const free = sameDesc.filter((x) => !this.items.some((o) => (o.replaceAll || [o.replaceScene]).includes(x)));
+        if (free.length === 1 && await images.sameShape(f, path.join(dirAbs, free[0]))) { old = free[0]; how = 'то же описание, но картинка заметно отличается — проверьте, что это та же сцена'; weak = true; }
         else for (const x of pics) if (await images.looksLike(f, path.join(dirAbs, x))) { old = x; how = 'очень похожая картинка'; break; }
       }
       if (old && !this.items.some((o) => (o.replaceAll || [o.replaceScene]).includes(old))) {
@@ -440,7 +443,7 @@ class Planner {
         let canon = K.sceneName({ collection: this.collName, colors, formats: fmtOut, feat, closeUp: tags.closeUp, ai: tags.ai, others: others.map((o) => o.replace(/\s+/g, ' ').trim()), main: (tags.main || wasMain) && !live, live, ext: e });
         // имя занято другой картинкой (не той, что заменяем) — новая встаёт под именем старой
         if (existing.some((x) => K.low(x) === K.low(canon)) && !olds.some((x) => K.low(x) === K.low(canon))) canon = K.stem(old) + '.' + e;
-        it.replaceScene = old; it.replaceAll = olds; it.replaceName = canon; it.askYes = !!this.update;
+        it.replaceScene = old; it.replaceAll = olds; it.replaceName = canon; it.askYes = !!this.update && !weak;
         it.ask = `Похоже, это новая версия ${olds.map((x) => '«' + x + '»').join(' и ')} (${how}). Заменить? ${olds.length > 1 ? 'Старые уйдут' : 'Старая уйдёт'} в общий архив «${K.DIR.common}», новая встанет на ${olds.length > 1 ? 'их' : 'её'} место: «${canon}»` + (wasMain && !tags.main ? ' — главной останется она' : '');
       }
     }

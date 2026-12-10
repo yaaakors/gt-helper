@@ -245,12 +245,16 @@ function findSame(src, files) {
  */
 const thumbs = new Map();
 async function thumb(file) {
-  if (thumbs.has(file)) return thumbs.get(file);
+  // ключ — путь + время изменения + размер: тот же путь с другим содержимым (новая версия в «Загрузках») не возьмёт старую миниатюру
+  let k = file; try { const st = fs.statSync(file); k = `${file}|${st.mtimeMs}|${st.size}`; } catch { /* нет файла — дальше вернётся null */ }
+  if (thumbs.has(k)) return thumbs.get(k);
   const S = sharp(); if (!S) return null;
   let t = null;
   try { const m = await S(file, { failOn: 'none' }).metadata(); const px = await S(file, { failOn: 'none' }).rotate().resize(64, 48, { fit: 'fill' }).greyscale().raw().toBuffer(); t = { ratio: m.width / m.height, px }; } catch { t = null; }
-  thumbs.set(file, t); return t;
+  thumbs.set(k, t); return t;
 }
+/** Одинаковые пропорции кадра (±2 %): 4:3 и 16:9 — заведомо разные визуализации */
+async function sameShape(a, b) { const x = await thumb(a); const y = await thumb(b); return !!(x && y && Math.abs(x.ratio - y.ratio) / y.ratio <= 0.02); }
 async function looksLike(a, b, limit) {
   const x = await thumb(a); const y = await thumb(b); if (!x || !y) return false;
   if (Math.abs(x.ratio - y.ratio) / y.ratio > 0.02) return false;
@@ -260,4 +264,4 @@ async function looksLike(a, b, limit) {
 
 const sizeText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ');
 
-module.exports = { jpegColor, colorName, looksLike, findSame, scanInfo, save, size, jpegClean, jpegIcc, jpgFromTif, photoJob, makePhoto, sizeText, DPI, available: () => !!sharp(), error: () => libError };
+module.exports = { jpegColor, colorName, looksLike, sameShape, findSame, scanInfo, save, size, jpegClean, jpegIcc, jpgFromTif, photoJob, makePhoto, sizeText, DPI, available: () => !!sharp(), error: () => libError };
