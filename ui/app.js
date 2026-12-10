@@ -43,6 +43,7 @@ function planCard(plan) {
   const gatherChoice = {}; // подборка визуализаций: галочки и папка по каждому плану // картинки: ответы «да» и снятые галочки
   const draw = () => {
     card.textContent = '';
+    let allReplace = false; // все картинки плана — замены старых версий: кнопка «Заменить»
     if (plan.mode === 'gather') {
       const live = plan.status === 'pending' || plan.status === 'failed';
       const g = gatherChoice[plan.id] = gatherChoice[plan.id] || { print: !!plan.f.print, live: !!plan.f.live, mainOnly: !!plan.f.mainOnly, dest: plan.dest };
@@ -71,6 +72,15 @@ function planCard(plan) {
     if (plan.mode === 'images' || plan.mode === 'multi') {
       // несколько коллекций одним планом — одна кнопка «Выполнить»
       const multi = plan.mode === 'multi'; const list = multi ? plan.parts : [plan];
+      // замена старой версии с галочкой — показываем имя, под которым файл встанет (без «_1»)
+      const allItems = list.flatMap((x) => (x.items || []).filter((i) => !i.error));
+      for (const it of allItems) if (it.ask && it.askYes && !imgChoice.seen.has(it.id)) { imgChoice.seen.add(it.id); imgChoice.yes.add(it.id); }
+      const repl = (it) => !!(it.replaceScene && it.replaceName && imgChoice.yes.has(it.id));
+      const byId = new Map(allItems.map((i) => [i.id, i]));
+      const stem = (n) => n.replace(/\.[^.]+$/, ''); const ext = (n) => (/\.[^.]+$/.exec(n) || [''])[0];
+      const shownName = (it) => { if (repl(it)) return it.replaceName; const j = it.pairOf && byId.get(it.pairOf); return j && repl(j) ? stem(j.replaceName) + ext(it.name) : it.name; };
+      const mains = allItems.filter((i) => !i.pairOf);
+      allReplace = mains.length > 0 && mains.every(repl);
       for (const plan of list) {
       if (multi) card.append(el('div', { class: 'part' }, el('h3', { text: plan.collection })));
       const live = plan.status === 'pending' || plan.status === 'failed';
@@ -93,10 +103,11 @@ function planCard(plan) {
             cb = el('input', { type: 'checkbox' });
             if (it.askYes && !imgChoice.seen.has(it.id)) { imgChoice.seen.add(it.id); imgChoice.yes.add(it.id); } // «обнови» — замена отмечена сразу
             cb.checked = it.optional ? !imgChoice.skip.has(it.id) : imgChoice.yes.has(it.id);
-            cb.onchange = () => { if (it.optional) { if (cb.checked) imgChoice.skip.delete(it.id); else imgChoice.skip.add(it.id); } else if (cb.checked) imgChoice.yes.add(it.id); else imgChoice.yes.delete(it.id); };
+            cb.onchange = () => { if (it.optional) { if (cb.checked) imgChoice.skip.delete(it.id); else imgChoice.skip.add(it.id); } else if (cb.checked) imgChoice.yes.add(it.id); else imgChoice.yes.delete(it.id); if (it.replaceScene) draw(); };
           }
-          box.append(el('label', {}, cb, el('b', { text: it.name }), `  ← ${it.srcName} · ${KIND[it.kind] || ''}`));
-          for (const w of it.why || []) box.append(el('div', { class: 'more', text: '· ' + w }));
+          const replaced = repl(it) || (it.pairOf && byId.get(it.pairOf) && repl(byId.get(it.pairOf)));
+          box.append(el('label', {}, cb, el('b', { text: shownName(it) }), `  ← ${it.srcName} · ${KIND[it.kind] || ''}`));
+          for (const w of it.why || []) { if (replaced && /добавил номер/.test(w)) continue; box.append(el('div', { class: 'more', text: '· ' + (replaced && /^пара к /.test(w) ? 'пара к ' + shownName(byId.get(it.pairOf)) : w) })); }
           for (const w of it.warn || []) box.append(el('div', { class: 'warnline', text: w }));
           if (it.ask) box.append(el('div', { class: 'warnline', text: it.ask + (live ? (it.askYes ? ' — галочка уже стоит; снимите, если не надо' : ' — поставьте галочку, если да') + (it.mainSwap ? ' (без галочки добавлю без «main»)' : it.replaceScene ? ' (без галочки добавлю рядом как новую)' : '') : '') }));
           part.append(box);
@@ -167,7 +178,7 @@ function planCard(plan) {
     for (const w of plan.warnings || []) card.append(el('div', { class: 'warnline', text: w }));
     const actions = el('div', { class: 'actions' });
     if (plan.status === 'pending' || plan.status === 'failed') {
-      const run = el('button', { class: 'btn primary act', text: plan.status === 'failed' ? 'Повторить' : 'Выполнить', onclick: async () => {
+      const run = el('button', { class: 'btn primary act', text: plan.status === 'failed' ? 'Повторить' : allReplace ? 'Заменить' : 'Выполнить', onclick: async () => {
         run.disabled = true; run.textContent = 'Выполняю…';
         try { addMessages(await api.chat.execute(plan.id, { parents: choice, yes: [...imgChoice.yes], skip: [...imgChoice.skip], gather: gatherChoice[plan.id] })); } catch (e) { addMessages([{ from: 'bot', time: new Date().toISOString(), text: 'Ошибка: ' + e.message, kind: 'bad' }]); draw(); }
       } });
