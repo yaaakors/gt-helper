@@ -101,6 +101,10 @@ class TileChat {
         const table = { cols: ['Артикул', 'Коллекция', 'Формат', 'Цвет', 'Бренд'], rows: list.slice(0, 80).map((r) => [r.article, r.collection, String(r.format || '').replace(/[xх]/gi, '×'), ru.value('color', r.color), r.tm]) };
         return [this.msg(`По документам есть, а в файлах выпуска ещё не встречались — артикулов: ${list.length}.`, { card: { title: 'Ещё не выпускались', table, rows: [], note: list.length > 80 ? `Показаны первые 80 из ${list.length}.` : 'Дата выпуска появится, когда артикул встретится в файле выпуска.', folder: '', open: '' } })];
       }
+      // «покажи только актуальный ассортимент» сразу после карточки коллекции — та же коллекция с фильтром (журнал 21.12)
+      if (this.lastColl && Date.now() - this.lastColl.time < 30 * 60000 && /актуальн|активн|в\s+ассортимент|в\s+наявн|выведен|виведен|снят[ыо]|архивн/iu.test(text)
+        && text.trim().split(/\s+/).length <= 8 && !/добав|обнов|измен|постав|запиш|замен/iu.test(text) && !/[A-Za-zА-Яа-яІі]{0,3}\d{2,}/.test(text)
+        && ![...model.collections.values()].some((c) => c.name.length > 2 && text.toLowerCase().includes(c.name.toLowerCase()))) return this.info(model, [{ collection: this.lastColl.name }], text);
       let u; let note = '';
       const ai = this.ai && this.ai.ready() ? (s, t) => this.ai.json(s, t) : null;
       try { u = await understand(text, model, ai); } catch (e) {
@@ -318,7 +322,7 @@ class TileChat {
       const type = filesLib.detect(grid);
       if (type === 'classifier') classif.push({ name, grid }); else if (type === 'release') releases.push({ name, grid, date: filesLib.releaseDate(f) }); else if (type === 'pack') packs.push({ name, grid }); else if (type === 'sheet') specs.push({ name, grid, mtime: fileTime(f) }); else other.push(name);
     }
-    if (classif.length) out.push(...await this.fromClassifier(model, classif));
+    if (classif.length) out.push(...await this.fromClassifier(model, classif, text));
     if (releases.length) {
       let checked = 0; const fresh = new Map(); const first = new Map();
       const earlier = (a, b) => a.year * 12 + a.month < b.year * 12 + b.month;
@@ -617,8 +621,11 @@ class TileChat {
   }
 
   /** «Классификатор ресурсов» → план добавления новых товаров; недостающее — у похожего, расхождения — в предупреждения */
-  async fromClassifier(model, files) {
+  async fromClassifier(model, files, text) {
     const cl = require('./classifier'); const out = []; const fresh = []; const lines = [];
+    // «это плитка Oasis под другим именем» — коллекция-аналог, названная в подписи (кроме той, что в самом файле)
+    let analog = null;
+    for (const c of model.collections.values()) if (c.name.length > 2 && new RegExp('(^|[^\\p{L}])' + c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^\\p{L}])', 'iu').test(String(text || ''))) { if (!analog || c.name.length > analog.length) analog = c.name; }
     const L = (k) => this.label(model, k);
     for (const f of files) {
       const r = cl.read(f.grid, model);
@@ -639,11 +646,11 @@ class TileChat {
     const warnings = []; const notes = [];
     const products = fresh.map((it) => {
       const p = Object.assign({ article: it.article }, it.p);
-      const c = cl.compare(model, p, it.from, L);
+      const c = cl.compare(model, p, it.from, L, analog && sheet.norm(analog) !== sheet.norm(p.collection || '') ? analog : null);
       if (c.sim) {
         notes.push(`${it.article}: похожий — ${c.sim.article} (${c.sim.collection}, ${c.sim.color}, ${c.sim.format}×${c.sim.thickness}; ${c.tierText})` + (c.others && c.others.length ? `, ещё похожие: ${c.others.join(', ')}` : '') + (c.filled.length ? `. У него взял: ${c.filled.map(L).join(', ')}` : ''));
         for (const d of c.diffs) warnings.push(`${it.article} отличается от похожего — ${d}. Проверьте.`);
-      } else warnings.push(`${it.article}: похожего товара в коллекции ${p.collection || '?'} не нашёл — недостающее заполните сами.`);
+      } else warnings.push(analog ? `${it.article}: в коллекции ${analog} подходящего товара не нашёл — недостающее заполните сами.` : `${it.article}: похожего товара в коллекции ${p.collection || '?'} не нашёл — недостающее заполните сами.`);
       return p;
     });
     warnings.push('Штрихкода EAN в файле нет — у каждого товара он свой, у похожего не беру. Внесите, когда появится.');
@@ -736,6 +743,15 @@ class TileChat {
         const list = model.rows.filter((r) => sheet.norm(r.collection) === key);
         const dir = await this.whereFolder(p.collection);
         if (!list.length) { out.push(this.msg(`Коллекции ${p.collection} в характеристиках нет.` + (dir ? ` Но папка в каталоге есть: ${dir}` : ''), dir ? { card: { title: p.collection, rows: [], note: '', folder: dir, open: dir } } : {})); continue; }
+        this.lastColl = { name: list[0].collection, time: Date.now() };
+        // фильтр из вопроса: «только актуальный / действующий ассортимент» или «выведенные»
+        const all = list.length;
+        const onlyOut = /выведен|виведен|снят[ыо]|архивн/iu.test(text || ''); const onlyLive = !onlyOut && /актуальн|активн|действующ|в\s+ассортимент|в\s+наявн/iu.test(text || '');
+        if (onlyOut || onlyLive) {
+          const keep = list.filter((r) => /^виведен/iu.test(r.status || '') === onlyOut);
+          if (!keep.length) { out.push(this.msg(onlyOut ? `В коллекции ${list[0].collection} выведенных артикулов нет — все ${all} в ассортименте.` : `В коллекции ${list[0].collection} действующих артикулов нет — все ${all} выведены.`)); continue; }
+          list.splice(0, list.length, ...keep);
+        }
         const fk = (f) => String(f || '').replace(/[xх×]/gi, '×');
         const sorted = list.slice().sort((a, b) => fk(a.format).localeCompare(fk(b.format), 'ru', { numeric: true }) || String(a.color).localeCompare(String(b.color)));
         const rel = this.releases(); const hasRel = list.some((r) => rel.last(r.article));
@@ -743,7 +759,7 @@ class TileChat {
         const brands = [...new Set(list.map((r) => String(r.tm || '').replace(/\s*\(.*\)\s*$/, '')).filter(Boolean))];
         const formats = [...new Set(sorted.map((r) => fk(r.format)).filter(Boolean))];
         const active = list.filter((r) => !/^виведен/iu.test(r.status || '')).length;
-        out.push(this.msg(`Коллекция ${list[0].collection}: артикулов — ${list.length}.`, { card: { kind: 'collection', article: list[0].collection, title: brands.join(', '),
+        out.push(this.msg(onlyLive ? `Коллекция ${list[0].collection}: в ассортименте ${list.length} из ${all}.` : onlyOut ? `Коллекция ${list[0].collection}: выведено ${list.length} из ${all}.` : `Коллекция ${list[0].collection}: артикулов — ${list.length}.`, { card: { kind: 'collection', article: list[0].collection, title: brands.join(', '),
           subtitle: [ru.value('type', list[0].type), formats.length <= 4 ? formats.join(', ') : `форматов — ${formats.length}`, active < list.length ? `в ассортименте ${active} из ${list.length}` : ''].filter(Boolean).join(' · '),
           table, rows: [], note: [this.twinLine(list[0].collection), list.length > 80 ? `Показаны первые 80 из ${list.length}.` : ''].filter(Boolean).join(' '), folder: dir || '', open: dir || '' } }));
       }

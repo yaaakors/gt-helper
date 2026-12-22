@@ -72,7 +72,8 @@ const FROM_SIMILAR = ['type', 'purpose', 'usage', 'rect', 'relief', 'frost', 'de
 const CHECK = { w1: 0.02, m2pack: 0.01, pcs: 0, packsPal: 0, m2pal: 0.01, wpack: 0.03, thickness: 0, surface: null, rect: null, purpose: null, relief: null, tm: null };
 
 /** Похожий товар: та же коллекция, тот же формат и толщина (действующий — лучше); иначе та же коллекция и формат; иначе коллекция */
-function similar(model, p) {
+function similar(model, p, analogColl) {
+  if (analogColl) return analogOf(model, p, analogColl);
   const keys = new Set(K.collKeys(p.collection || ''));
   const mine = model.rows.filter((r) => K.collKeys(r.collection).some((k) => keys.has(k)) && r.article !== p.article);
   const f = K.findFmt(p.format); const t = String(p.thickness || '');
@@ -87,12 +88,23 @@ function similar(model, p) {
   return { list: [], tier: -1 };
 }
 
+/** «Это плитка Oasis под другим именем»: аналог в названной коллекции — тот же цвет, формат и толщина в первую очередь */
+function analogOf(model, p, coll) {
+  const keys = new Set(K.collKeys(coll));
+  const mine = model.rows.filter((r) => K.collKeys(r.collection).some((k) => keys.has(k)) && r.article !== p.article);
+  const f = K.findFmt(p.format); const t = String(p.thickness || ''); const c = low(p.color);
+  const fmt = (r) => f && K.sameFmt(f, K.findFmt(r.format)); const th = (r) => String(r.thickness).replace(/\.0+$/, '') === t; const col = (r) => c && low(r.color) === c;
+  const tiers = [(r) => col(r) && fmt(r) && th(r) && !K.gone(r), (r) => col(r) && fmt(r) && th(r), (r) => col(r) && fmt(r), (r) => fmt(r) && th(r), (r) => fmt(r), (r) => col(r), () => true];
+  for (const [i, test] of tiers.entries()) { const hit = mine.filter(test); if (hit.length) return { list: hit, tier: i, analog: true }; }
+  return { list: [], tier: -1, analog: true };
+}
+
 /**
  * Дополнить товар данными похожего и найти расхождения.
  * Возвращает { sim, tierText, diffs:[текст], filled:[поле] }.
  */
-function compare(model, p, from, label) {
-  const s = similar(model, p); const sim = s.list[0];
+function compare(model, p, from, label, analogColl) {
+  const s = similar(model, p, analogColl); const sim = s.list[0];
   if (!sim) return { sim: null, diffs: [], filled: [] };
   const filled = []; const diffs = [];
   p._auto = p._auto || {};
@@ -115,7 +127,9 @@ function compare(model, p, from, label) {
     const same = tol === null || a === null || b === null ? low(p[k]) === low(sim[k]) : Math.abs(a - b) <= Math.abs(b) * tol + 1e-9;
     if (!same) diffs.push(`${label(k)}: в файле ${p[k]}, у ${sim.article} — ${sim[k]}`);
   }
-  const tierText = ['та же коллекция, формат и толщина', 'та же коллекция, формат и толщина (но выведен)', 'та же коллекция и формат, другая толщина', 'та же коллекция, другой формат'][s.tier];
+  // аналог из другой коллекции: связь записываем в комментарий, чтобы её было видно в таблице
+  if (s.analog && !p.comment) { p.comment = `Аналог ${sim.article} (${sim.collection})`; p._auto.comment = 'вы сказали, что это та же плитка под другим именем'; filled.push('comment'); }
+  const tierText = s.analog ? ['тот же цвет, формат и толщина', 'тот же цвет, формат и толщина (но выведен)', 'тот же цвет и формат, другая толщина', 'тот же формат и толщина, цвет другой', 'тот же формат, цвет другой', 'тот же цвет, формат другой', 'цвет и формат другие'][s.tier].replace(/^/, `аналог в ${analogColl}: `) : ['та же коллекция, формат и толщина', 'та же коллекция, формат и толщина (но выведен)', 'та же коллекция и формат, другая толщина', 'та же коллекция, другой формат'][s.tier];
   return { sim, others: s.list.slice(1, 4).map((r) => r.article), tierText, diffs, filled };
 }
 
