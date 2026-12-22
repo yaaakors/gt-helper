@@ -123,11 +123,13 @@ function compare(model, p, from, label, analogColl) {
   }
   for (const [k, tol] of Object.entries(CHECK)) {
     if (!p[k] || !sim[k] || !from[k]) continue;
+    if (s.analog && k === 'tm') continue; // аналог для другого рынка — бренд другой, это нормально
     const a = num(p[k]); const b = num(sim[k]);
     const same = tol === null || a === null || b === null ? low(p[k]) === low(sim[k]) : Math.abs(a - b) <= Math.abs(b) * tol + 1e-9;
     if (!same) diffs.push(`${label(k)}: в файле ${p[k]}, у ${sim.article} — ${sim[k]}`);
   }
   // аналог из другой коллекции: связь записываем в комментарий, чтобы её было видно в таблице
+  if (s.analog) p._analogColl = sim.collection;
   if (s.analog && !p.comment) { p.comment = `Аналог ${sim.article} (${sim.collection})`; p._auto.comment = 'вы сказали, что это та же плитка под другим именем'; filled.push('comment'); }
   const tierText = s.analog ? ['тот же цвет, формат и толщина', 'тот же цвет, формат и толщина (но выведен)', 'тот же цвет и формат, другая толщина', 'тот же формат и толщина, цвет другой', 'тот же формат, цвет другой', 'тот же цвет, формат другой', 'цвет и формат другие'][s.tier].replace(/^/, `аналог в ${analogColl}: `) : ['та же коллекция, формат и толщина', 'та же коллекция, формат и толщина (но выведен)', 'та же коллекция и формат, другая толщина', 'та же коллекция, другой формат'][s.tier];
   return { sim, others: s.list.slice(1, 4).map((r) => r.article), tierText, diffs, filled };

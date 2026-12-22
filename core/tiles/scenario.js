@@ -284,12 +284,15 @@ class TileChat {
     }
     if (d.products.some((p) => !p.year)) warnings.push('Дата выпуска пока пустая — поставлю её, когда артикул появится в файле выпуска.');
     for (const w of d.extraWarnings || []) warnings.push(w);
+    // плитка другой коллекции под другим именем (другой рынок) — папку не создаём: картинки в папке той коллекции
+    const own = d.products.filter((p) => !p._analogColl);
+    for (const [c, a] of new Map(d.products.filter((p) => p._analogColl).map((p) => [p.collection, p._analogColl]))) warnings.push(`Папку для ${c} не создаю — это ${a} под другим именем, картинки берите из папки ${a}.`);
     const plan = {
       id: uid(), mode: 'add', status: 'pending', warnings: [...new Set(warnings)],
       products: d.products.map((p) => this.view(model, p)),
       raw: d.products.map((p) => { const c = {}; for (const k of ORDER) if (p[k]) c[k] = p[k]; return c; }),
       target: source.title(this.store),
-      folders: await this.folderPlan(d.products),
+      folders: own.length ? await this.folderPlan(own) : [],
     };
     this.plans.set(plan.id, plan); this.draft = null; this.awaiting = null;
     const n = plan.products.length;
