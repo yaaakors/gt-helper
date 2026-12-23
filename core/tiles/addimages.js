@@ -513,11 +513,15 @@ class Planner {
   async photosFromFaces(planned) {
     const images = require('./images');
     const groups = new Map(); // формат → [папка → товары] в порядке строк таблицы
+    this.noPhoto = []; // почему фото товара не предложено — показать, если о нём просили
     for (const r of this.products) {
-      if (K.mono(r) || K.reliefDecor(r) || K.brandOf(r.tm) === 'BrickStyle' || /brickstyle/i.test(this.parent || '')) continue;
-      const c = this.colorOf(r); if (!c) continue;
-      const pf = K.productFmt(r); if (!pf || !pf.t) continue;
       const pl = planned.find((p) => p.hits.includes(r)); if (!pl) continue;
+      // рельефный «близнец» базовой плитки (Sweet Home SMА06) берёт фото у базовой; просто рельефная плитка (Alpina Wood) — нет
+      if (K.mono(r)) { this.noPhoto.push(`${r.article}: моноколор — фото из текстуры не делаю`); continue; }
+      if (this.twins.get(r.article) === 'r') { this.noPhoto.push(`${r.article}: рельефный вариант базовой плитки — фото не делаю`); continue; }
+      if (K.brandOf(r.tm) === 'BrickStyle' || /brickstyle/i.test(this.parent || '')) { this.noPhoto.push(`${r.article}: BrickStyle — фото из текстуры не делаю`); continue; }
+      const c = this.colorOf(r); if (!c) { this.noPhoto.push(`${r.article}: не знаю цвет по-английски — напишите «${r.article} цвет grey»`); continue; }
+      const pf = K.productFmt(r); if (!pf || !pf.t) { this.noPhoto.push(`${r.article}: в таблице нет формата или толщины`); continue; }
       const folder = pl.it.folder; const k = K.fmtKey(pf);
       if (!groups.has(k)) groups.set(k, new Map());
       const g = groups.get(k); if (!g.has(folder)) g.set(folder, []); g.get(folder).push(r);
@@ -529,15 +533,15 @@ class Planner {
         const ex = (this.faceDirs.find((d) => d.name === folder) || { files: [] }).files.filter((x) => /\.jpe?g$/i.test(x)).map((x) => ({ n: Number((/fr0*(\d{1,2})\.\w+$/i.exec(x) || [])[1] || 99), file: path.join(this.dir, this.sub.face || SUB.face, folder, x), rel: x }));
         const add = this.items.filter((t) => t.kind === 'face' && t.folder === folder && !t.error && /\.jpe?g$/i.test(t.name)).map((t) => ({ n: t.num, file: t.src, item: t }));
         const frames = [...ex.filter((x) => !add.some((a) => a.n === x.n)), ...add].sort((a, b) => a.n - b.n);
-        if (!frames.length) { i++; continue; }
+        if (!frames.length) { for (const r of recs) this.noPhoto.push(`${r.article}: в папке ${folder} нет текстур JPG`); i++; continue; }
         const fr = frames[i % frames.length];
         for (const r of recs) {
           const old = this.photos.get(r.article);
-          if (this.items.some((t) => t.kind === 'photo' && t.article === r.article)) continue; // фото товара прислали сами
+          if (this.items.some((t) => t.kind === 'photo' && t.article === r.article)) { this.noPhoto.push(`${r.article}: фото товара прислали вместе с текстурами`); continue; }
           const pf = K.productFmt(r); const need = K.photoNorm(pf);
           if (fr.item && fr.item.upscale) { /* текстура будет увеличена — считаем по новому размеру */ }
           const fsz = fr.item ? (fr.item.upscale ? { w: fr.item.upscale.nw, h: fr.item.upscale.nh } : await images.size(fr.file)) : await images.size(fr.file);
-          if (!fsz) continue;
+          if (!fsz) { this.noPhoto.push(`${r.article}: не прочитал размер текстуры`); continue; }
           const osz = old ? await images.size(path.join(this.dir, old.file)) : null;
           const job = images.photoJob(fsz, { need, old: osz });
           const name = K.productPhotoName(r, this.colorOf(r), { relief: this.twins.get(r.article) === 'r' });
@@ -565,6 +569,10 @@ async function plan(ctx, files, text) {
   await p.scan();
   await p.build(files, text);
   p.pairs();
+  // просили «создай фото/изображение товара», а предложить нечего — сказать почему
+  if (/(созда|сдела|зроб|ство)\S*.{0,30}(фото|изображ|зображ|картинк)\S*\s+товар/iu.test(String(text || '')) && !p.items.some((i) => i.action === 'fromFace' && !i.error)) {
+    p.warnings.push('Фото товара не делаю: ' + ((p.noPhoto || []).length ? [...new Set(p.noPhoto)].join('; ') : 'в этих текстурах нет действующего товара с артикулом') + '.');
+  }
   if (!p.products.length) p.warnings.push(`В таблице у ${ctx.collName} нет действующих товаров` + (p.brandFolder ? ` бренда ${p.brandFolder}` : '') + ' — проверьте коллекцию');
   if (p.goneList.length && p.items.some((i) => i.error && /выведен/.test(i.error))) p.warnings.push('Выведенные товары не добавляю; их файлы можно убрать в общий архив «_Архів»');
   return { items: p.items, renames: p.renames, mkdirs: p.mkdirs, warnings: p.warnings, dir: ctx.dir, collection: ctx.collName };

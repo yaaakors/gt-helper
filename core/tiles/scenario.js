@@ -115,7 +115,7 @@ class TileChat {
       for (const p of u.products || []) {
         if (!p.collection || model.collections.has(sheet.norm(p.collection))) continue;
         const lab = names.labels([...model.collections.values()].map((c) => c.name));
-        const hit = lab.get(names.resolve(p.collection, [...lab.keys()]));
+        const hit = lab.get(names.resolve(p.collection, [...lab.keys()]) || names.partial(p.collection, [...lab.keys()]));
         if (hit) { if (names.main(hit).toLowerCase() !== p.collection.toLowerCase()) note += `«${p.collection}» понял как коллекцию ${hit}. `; p.collection = hit; }
       }
       // заводской код «FJ2580» → артикул характеристик «FJ258» (последний знак — сорт)
@@ -755,13 +755,27 @@ class TileChat {
           if (!keep.length) { out.push(this.msg(onlyOut ? `В коллекции ${list[0].collection} выведенных артикулов нет — все ${all} в ассортименте.` : `В коллекции ${list[0].collection} действующих артикулов нет — все ${all} выведены.`)); continue; }
           list.splice(0, list.length, ...keep);
         }
-        const fk = (f) => String(f || '').replace(/[xх×]/gi, '×');
+        // уточнение в вопросе: цвет («серая»), размер («1200» — 1198 тоже подходит), толщина («8 мм»)
+        const want = this.cardFilter(model, text, p);
+        if (want.any) {
+          let keep = list.filter((r) => want.ok(r));
+          // «серая» — сначала точный цвет (сірий), а не вся группа (сірий + світло-сірий)
+          if (want.color) { const exact = keep.filter((r) => sheet.norm(r.color) === want.color); if (exact.length) keep = exact; }
+          // по умолчанию — действующие; выведенные только если о них спросили или других нет
+          if (!onlyOut && !onlyLive) { const live = keep.filter((r) => !/^виведен/iu.test(r.status || '')); if (live.length && live.length < keep.length) { want.hidden = keep.length - live.length; keep = live; } }
+          if (keep.length) list.splice(0, list.length, ...keep);
+          else { out.push(this.msg(`В коллекции ${list[0].collection} нет артикула ${want.text}. Вот все:`)); }
+        }
+        const fk = (f, t) => String(f || '').replace(/[xх×]/gi, '×') + (t ? '×' + String(t).replace('.', ',') : '');
         const sorted = list.slice().sort((a, b) => fk(a.format).localeCompare(fk(b.format), 'ru', { numeric: true }) || String(a.color).localeCompare(String(b.color)));
         const rel = this.releases(); const hasRel = list.some((r) => rel.last(r.article));
-        const table = { cols: ['Артикул', 'Формат', 'Цвет', 'Поверхность', 'Статус', ...(hasRel ? ['Последний выпуск'] : [])], rows: sorted.slice(0, 80).map((r) => [r.article, fk(r.format), ru.value('color', r.color), ru.value('surface', r.surface) + (r.decor ? ' · ' + r.decor : ''), ru.value('status', r.status), ...(hasRel ? [rel.last(r.article) ? Releases.dmy(rel.last(r.article)) : '—'] : [])]) };
+        const table = { cols: ['Артикул', 'Формат', 'Цвет', 'Поверхность', 'Статус', ...(hasRel ? ['Последний выпуск'] : [])], rows: sorted.slice(0, 80).map((r) => [r.article, fk(r.format, r.thickness), ru.value('color', r.color), ru.value('surface', r.surface) + (r.decor ? ' · ' + r.decor : ''), ru.value('status', r.status), ...(hasRel ? [rel.last(r.article) ? Releases.dmy(rel.last(r.article)) : '—'] : [])]) };
         const brands = [...new Set(list.map((r) => String(r.tm || '').replace(/\s*\(.*\)\s*$/, '')).filter(Boolean))];
-        const formats = [...new Set(sorted.map((r) => fk(r.format)).filter(Boolean))];
+        const formats = [...new Set(sorted.map((r) => fk(r.format, r.thickness)).filter(Boolean))];
         const active = list.filter((r) => !/^виведен/iu.test(r.status || '')).length;
+        const hid = want.hidden ? ` Есть ещё выведенные — ${want.hidden} (напишите «выведенные», чтобы увидеть).` : '';
+        if (want.any && list.length === 1 && want.ok(list[0])) { const r = list[0]; out.push(this.msg(`${list[0].collection} ${want.text}: артикул ${r.article} (${fk(r.format, r.thickness)} мм, ${ru.value('color', r.color)}, ${ru.value('status', r.status)}).${hid}`)); continue; }
+        else if (want.any && list.every((r) => want.ok(r)) && list.length <= 6) { out.push(this.msg(`${list[0].collection} ${want.text}: подходят ${list.length} — ${list.map((r) => `${r.article} (${fk(r.format, r.thickness)} мм, ${ru.value('color', r.color)}, ${ru.value('status', r.status)})`).join(', ')}.${hid}`)); continue; }
         out.push(this.msg(onlyLive ? `Коллекция ${list[0].collection}: в ассортименте ${list.length} из ${all}.` : onlyOut ? `Коллекция ${list[0].collection}: выведено ${list.length} из ${all}.` : `Коллекция ${list[0].collection}: артикулов — ${list.length}.`, { card: { kind: 'collection', article: list[0].collection, title: brands.join(', '),
           subtitle: [ru.value('type', list[0].type), formats.length <= 4 ? formats.join(', ') : `форматов — ${formats.length}`, active < list.length ? `в ассортименте ${active} из ${list.length}` : ''].filter(Boolean).join(' · '),
           table, rows: [], note: [this.twinLine(list[0].collection), list.length > 80 ? `Показаны первые 80 из ${list.length}.` : ''].filter(Boolean).join(' '), folder: dir || '', open: dir || '' } }));
@@ -769,6 +783,22 @@ class TileChat {
     }
     return out.length ? out : this.unknown(text, 'Не понял, про какой артикул или коллекцию вопрос.');
   }
+  /** Уточнение в вопросе о коллекции: цвет, размер (±2 %), толщина. Возвращает { any, ok(rec), text } */
+  cardFilter(model, text, p) {
+    const t = String(text || ''); let pc = p && p.color;
+    if (!pc) { try { pc = (parseLocal(t, model).products[0] || {}).color; } catch { /* нет цвета */ } }
+    const color = pc ? sheet.norm(pc) : '';
+    const th = (/(\d+(?:[.,]\d+)?)\s*мм/iu.exec(t) || [])[1];
+    const sizes = (t.replace(/(\d+(?:[.,]\d+)?)\s*мм/giu, ' ').match(/\b\d{3,4}\b/g) || []).map(Number).filter((n) => n >= 100 && n <= 3200);
+    const dims = (r) => String(r.format || '').split(/[xх×*]/i).map((x) => Number(String(x).replace(',', '.'))).filter((x) => x > 0);
+    const near = (a, b) => Math.abs(a - b) <= Math.max(3, b * 0.02);
+    const ok = (r) => (!color || sheet.norm(r.color) === color || sheet.norm(r.colorGroup) === color)
+      && sizes.every((n) => dims(r).some((d) => near(d, n)))
+      && (!th || Math.abs(Number(String(r.thickness || '').replace(',', '.')) - Number(th.replace(',', '.'))) < 0.01);
+    const parts = [color && ru.value('color', pc), sizes.length && sizes.join('×'), th && th + ' мм'].filter(Boolean);
+    return { any: !!(color || sizes.length || th), ok, color, text: parts.join(', ') };
+  }
+
   noArticle(model, article) {
     const head = article.toLowerCase().slice(0, 3);
     const near = model.rows.filter((r) => r.article.toLowerCase().startsWith(head)).slice(0, 8).map((r) => r.article);

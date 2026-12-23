@@ -4,7 +4,7 @@
  * Программа присылает запросы с ключом; без ключа скрипт ничего не делает.
  */
 const TOKEN = '__TOKEN__';
-const VERSION = 1;
+const VERSION = 2;
 
 function doPost(e) {
   let out;
@@ -58,6 +58,10 @@ function put(cell, value) {
 }
 
 function append(sh, req) {
+  return withoutFilter(sh, function () { return appendRows(sh, req); });
+}
+
+function appendRows(sh, req) {
   const info = articleRows(sh, req);
   req.rows.forEach(function (r) {
     const a = String(r[req.articleCol] || '').trim().toLowerCase();
@@ -82,12 +86,15 @@ function append(sh, req) {
     added.push(n);
     last = n;
   });
-  growFilter(sh, last);
   SpreadsheetApp.flush();
   return { ok: true, rows: added };
 }
 
 function update(sh, req) {
+  return withoutFilter(sh, function () { return updateRows(sh, req); });
+}
+
+function updateRows(sh, req) {
   const info = articleRows(sh, req);
   req.changes.forEach(function (ch) { if (!info.map[String(ch.article).toLowerCase()]) throw new Error('Артикул ' + ch.article + ' в таблице не найден'); });
   req.changes.forEach(function (ch) {
@@ -98,17 +105,28 @@ function update(sh, req) {
   return { ok: true };
 }
 
-// Если на листе включён фильтр — растянуть его на новые строки, условия сохранить
-function growFilter(sh, last) {
+// Фильтр на листе мешает добавлять и менять строки («нельзя, если строка скрыта фильтром»).
+// Снимаем его на время записи и ставим обратно с теми же условиями — уже на все строки, включая новые.
+function withoutFilter(sh, work) {
+  let saved = null;
   try {
     const f = sh.getFilter();
-    if (!f) return;
-    const r = f.getRange();
-    if (r.getLastRow() >= last) return;
-    const crit = [];
-    for (let c = r.getColumn(); c <= r.getLastColumn(); c++) crit.push([c, f.getColumnFilterCriteria(c)]);
-    f.remove();
-    const nf = sh.getRange(r.getRow(), r.getColumn(), last - r.getRow() + 1, r.getNumColumns()).createFilter();
-    crit.forEach(function (x) { if (x[1]) nf.setColumnFilterCriteria(x[0], x[1]); });
-  } catch (err) { /* фильтр не обязателен */ }
+    if (f) {
+      const r = f.getRange(); const crit = [];
+      for (let c = r.getColumn(); c <= r.getLastColumn(); c++) { const k = f.getColumnFilterCriteria(c); if (k) crit.push([c, k.copy()]); }
+      saved = { row: r.getRow(), col: r.getColumn(), cols: r.getNumColumns(), crit: crit };
+      f.remove();
+    }
+  } catch (err) { saved = null; }
+  try {
+    return work();
+  } finally {
+    if (saved) {
+      try {
+        const last = Math.max(sh.getLastRow(), saved.row + 1);
+        const nf = sh.getRange(saved.row, saved.col, last - saved.row + 1, saved.cols).createFilter();
+        saved.crit.forEach(function (x) { nf.setColumnFilterCriteria(x[0], x[1].build()); });
+      } catch (err) { /* фильтр вернуть не удалось — данные записаны, фильтр можно включить руками */ }
+    }
+  }
 }

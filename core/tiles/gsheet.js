@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { modelFromGrid, typed } = require('./sheet');
 
-const SCRIPT_VERSION = 1;
+const SCRIPT_VERSION = 2; // 2: запись при включённом фильтре (фильтр снимается на время записи и возвращается)
 
 async function call(cfg, payload) {
   if (!cfg.url) throw new Error('Не указан адрес веб-приложения Google Таблицы (Настройки)');
@@ -22,7 +22,12 @@ async function call(cfg, payload) {
   try { data = JSON.parse(text); } catch {
     throw new Error(/accounts\.google\.com|Sign in|Вход/i.test(text) ? 'Google просит войти в аккаунт: при развёртывании нужно выбрать «У кого есть доступ: Все»' : `Google Таблица ответила непонятно (код ${res.status}). Проверьте адрес веб-приложения`);
   }
-  if (!data.ok) throw new Error(data.error || 'Google Таблица вернула ошибку');
+  if (!data.ok) {
+    const err = data.error || 'Google Таблица вернула ошибку';
+    // старый скрипт (версия 1) не умеет писать при включённом фильтре
+    if (/скрыта в результате применения фильтра|hidden by a filter/i.test(err)) throw new Error('В таблице включён фильтр, и скрипт таблицы старый — он не умеет писать при фильтре. Обновите скрипт: Настройки → «Скопировать скрипт», вставьте его в таблицу (Расширения → Apps Script) и обновите развёртывание. До этого можно просто снять фильтр в таблице и нажать «Повторить».');
+    throw new Error(err);
+  }
   return data;
 }
 

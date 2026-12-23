@@ -127,7 +127,7 @@ function parseLocal(text, model) {
     }
     if (best) f.collection = lab.get(best);
     // название кириллицей («калаката экстра») или в чужой раскладке; слова после «цвет», «дизайн» — не коллекция
-    else { const byEar = names.find(t.replace(/(дизайн\p{L}*|цвет\p{L}*|кол[іь]р\p{L}*|под|п[іи]д)\s*[:—-]?\s*[\p{L}'’-]+/giu, ' '), [...lab.keys()]); if (byEar) f.collection = lab.get(byEar); }
+    else { const byEar = names.find(t.replace(/(дизайн\p{L}*|цвет\p{L}*|кол[іь]р\p{L}*|под|п[іи]д)\s*[:—-]?\s*[\p{L}'’-]+/giu, ' '), [...lab.keys()]); if (byEar) f.collection = lab.get(byEar); else { const part = names.partial(t, [...lab.keys()]); if (part) f.collection = lab.get(part); } }
   }
   // вопрос: «что есть по ON099?», «покажи коллекцию Fjord Rock»
   const ask = /^\s*(что|шо|що|покажи|показать|найди|инф|данные|расскажи|есть ли|какой|какая|какие|сколько|ск[іи]льки|где|де|як[іи]й)(?![\p{L}])|\?\s*$/iu.test(text)

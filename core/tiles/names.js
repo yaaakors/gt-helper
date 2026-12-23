@@ -77,4 +77,23 @@ function pick(word, list) {
   return null;
 }
 
-module.exports = { phon, resolve, find, main, labels, pick };
+/**
+ * Коллекцию назвали только первым словом: «альпина» → Alpina Wood. Берём, только если такое начало у одной коллекции
+ * и слово не короче 5 букв (чтобы «stone», «wood» не цеплялись к чему попало).
+ */
+function partial(text, names) {
+  const words = String(text || '').split(/[^\p{L}\d'’]+/u).filter((w) => w.length >= 5 && !STOP.has(w.toLowerCase()));
+  const hits = new Set();
+  for (const w of words) {
+    const pw = phon(w); if (pw.length < 4) continue;
+    for (const n of names) {
+      const parts = main(n).split(/\s+/); if (parts.length < 2) continue;
+      const pf = phon(parts[0]); if (pf.length < 4) continue;
+      if (pw === pf || (pf.length >= 6 && dist(pw, pf) <= 1)) hits.add(n);
+    }
+  }
+  const uniq = [...new Set([...hits].map(main))];
+  return uniq.length === 1 ? [...hits][0] : null;
+}
+
+module.exports = { phon, resolve, find, partial, main, labels, pick };
