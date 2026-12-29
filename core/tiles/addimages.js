@@ -656,7 +656,10 @@ async function run(planObj, opts, env) {
       const made = mk(dir);
       if (it.mainSwap && yes.has(it.id)) {
         for (const m of it.mainSwap) {
-          const from = path.join(dir, m); const st = K.noMain(K.stem(m)); let to = path.join(dir, st + '.' + K.ext(m)); let i = 1;
+          const from = path.join(dir, m);
+          // уже переименован: TIF ушёл вместе со своим JPG, или «main» сняли в прошлой попытке («Повторить»)
+          if (!fs.existsSync(from)) continue;
+          const st = K.noMain(K.stem(m)); let to = path.join(dir, st + '.' + K.ext(m)); let i = 1;
           while (fs.existsSync(to)) { to = path.join(dir, st + '_' + i + '.' + K.ext(m)); i++; }
           safeRename(from, to); J(from, to); res.renamed.push(`${m} → ${path.basename(to)} (снял «main»)`);
           // пара TIF/PSD — так же
