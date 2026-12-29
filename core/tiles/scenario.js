@@ -819,7 +819,7 @@ class TileChat {
   /** Комментарий в таблицу: коллекции (всем её артикулам) или артикулам. null — если это не про комментарий */
   commentPlan(model, text) {
     const t = String(text || '').trim();
-    const verb = /^(запиши|запиш|напиши|добавь|внеси|пометь|помiть|поміть|отметь|відміть|укажи|вкажи)\S*/iu;
+    const verb = /(?:^|\s)(запиши|запиш|напиши|добавь|внеси|пометь|помiть|поміть|отметь|відміть|укажи|вкажи)\S*/iu; // глагол где угодно: «для коллекции Denver запиши в комментарий…»
     const asksComment = /комментар|коментар|примечан|примітк/iu.test(t);
     if (!verb.test(t) || (!asksComment && !/\s(что|що)\s/iu.test(' ' + t + ' '))) return null;
     if (!model.cols.comment) return null;
@@ -827,8 +827,14 @@ class TileChat {
     const arts = [...t.matchAll(/(?<![\p{L}\d])[\p{L}\d]{4,8}(?![\p{L}\d])/gu)].map((x) => x[0]).filter((x) => /\d/.test(x) && model.byArticle.has(x.toLowerCase()));
     let coll = null;
     if (!arts.length) {
-      const lab = names.labels([...model.collections.values()].map((c) => c.name)); let hit = null;
-      for (const k of lab.keys()) if (k.length >= 3 && new RegExp('(^|[^\\p{L}])' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^\\p{L}])', 'iu').test(t) && (!hit || k.length > hit.length)) hit = k;
+      // коллекция: сразу после слова «коллекция», иначе — первая названная (в «Denver … аналог Kassel» это Denver)
+      const lab = names.labels([...model.collections.values()].map((c) => c.name)); let hit = null; let at = Infinity;
+      for (const k of lab.keys()) {
+        if (k.length < 3) continue;
+        const m = new RegExp('(^|[^\\p{L}])(' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')($|[^\\p{L}])', 'iu').exec(t); if (!m) continue;
+        let pos = m.index + m[1].length; if (/(коллекци|колекці)\S*\s*$/iu.test(t.slice(0, pos))) pos -= 10000;
+        if (pos < at || (pos === at && k.length > hit.length)) { hit = k; at = pos; }
+      }
       hit = hit || names.find(t, [...lab.keys()]) || names.partial(t, [...lab.keys()]);
       if (hit) coll = lab.get(hit);
     }
@@ -1027,6 +1033,9 @@ class TileChat {
     this.draft = null; this.awaiting = null;
     if (!changes.length) return [this.msg('Менять нечего: такие значения уже стоят.')];
     const plan = { id: uid(), mode: 'update', status: 'pending', warnings: [], changes, view, target: source.title(this.store) };
+    // перенос артикулов в другую коллекцию — редкая правка, чаще недопонимание: предупредить заметно
+    const moved = changes.filter((c) => c.fields.collection);
+    if (moved.length) plan.warnings.push(`Внимание: у ${moved.length} артикулов поменяю коллекцию на «${moved[0].fields.collection}». Если вы этого не просили — нажмите «Отмена».`);
     this.plans.set(plan.id, plan);
     return [this.msg((d.note || '') + 'Понял. Вот что изменю:', { plan })];
   }
