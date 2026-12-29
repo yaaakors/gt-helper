@@ -94,8 +94,8 @@ class TileChat {
         const table = { cols: ['Дата', 'Артикул', 'Код', 'Сколько'], rows: list.slice(0, 100).map((x) => [Releases.dmy(x.date), x.article, x.code, qty(x)]) };
         return [this.msg(`${title}: последний выпуск — ${Releases.dmy(list[0].date)}, всего выпусков в истории — ${new Set(list.map((x) => x.date + x.article)).size}.`, { card: { title: 'История выпусков', table, rows: [], note: `История собрана из файлов выпуска, которые были в чате, начиная с ${Releases.dmy(rel.all().map((x) => x.date).sort()[0])}.`, folder: '', open: '' } })];
       }
-      // «выгрузи для технолога»: напольные товары без PEI / PTV / R — отдельным файлом (доступ к главной таблице технологу не даём)
-      if (/технолог/iu.test(text) && !/добав|обнов/iu.test(text)) return await this.techExport(model, text);
+      // «выгрузи для заполнения характеристик» (раньше — «для технолога»): напольные товары без PEI / PTV / R — отдельным файлом (доступ к главной таблице технологу не даём)
+      if ((/технолог/iu.test(text) || (/выгруз|вигруз|файл|скача|дай/iu.test(text) && /заповн\S*|заполн\S*/iu.test(text) && /характеристик/iu.test(text))) && !/добав|обнов/iu.test(text)) return await this.techExport(model, text);
       // «какие артикулы ещё не выпускались» — активные без даты выпуска
       if (/не\s+выпуска|не\s+выпущ|без\s+(даты\s+)?выпуска|ещ[её]\s+не\s+выш/iu.test(text) && !/добав|созда/iu.test(text)) {
         const list = model.rows.filter((r) => !String(r.year || '').trim() && !/^виведен/iu.test(r.status || ''));
@@ -292,7 +292,7 @@ class TileChat {
       if (p.format && p.type && !p.rect) warnings.push(`Ректифікат для ${p.format} не знаю — таких ещё не было. Останется пустым.`);
     }
     if (d.products.some((p) => !p.year)) warnings.push('Дата выпуска пока пустая — поставлю её, когда артикул появится в файле выпуска.');
-    if (d.products.some((p) => /підлог/i.test(p.purpose || '') && !(p.pei && p.ptv && p.r))) warnings.push('PEI, PTV и R не заполняю — их вносит технолог. Когда наберётся, напишите «выгрузи для технолога»: дам файл только с такими товарами.');
+    if (d.products.some((p) => /підлог/i.test(p.purpose || '') && !(p.pei && p.ptv && p.r))) warnings.push('PEI, PTV и R не заполняю — их вносят на заводе. Когда наберётся, напишите «выгрузи для заполнения характеристик»: дам файл только с такими товарами.');
     for (const w of d.extraWarnings || []) warnings.push(w);
     // плитка другой коллекции под другим именем (другой рынок) — папку не создаём: картинки в папке той коллекции
     const own = d.products.filter((p) => !p._analogColl);
@@ -814,7 +814,7 @@ class TileChat {
     }
     return out.length ? out : this.unknown(text, 'Не понял, про какой артикул или коллекцию вопрос.');
   }
-  /** Файл для технолога: только напольные действующие товары, у которых не заполнены PEI, PTV или R */
+  /** Файл для заполнения характеристик: только напольные действующие товары, у которых не заполнены PEI, PTV или R */
   async techExport(model, text) {
     const need = ['pei', 'ptv', 'r'].filter((k) => model.cols[k]);
     if (need.length < 3) return [this.msg('В таблице не нашёл колонок PEI, PTV и R — нечего выгружать.', { kind: 'warn' })];
@@ -825,10 +825,10 @@ class TileChat {
     const list = model.rows.filter((r) => /підлог/i.test(r.purpose || '') && !/^виведен/iu.test(r.status || '') && K.brandOf(r.tm)
       && (empty(r, 'pei') || empty(r, 'r') || (withPtv && empty(r, 'ptv'))));
     const ptvOnly = withPtv ? 0 : model.rows.filter((r) => /підлог/i.test(r.purpose || '') && !/^виведен/iu.test(r.status || '') && K.brandOf(r.tm) && !empty(r, 'pei') && !empty(r, 'r') && empty(r, 'ptv')).length;
-    if (!list.length) return [this.msg('У всех действующих напольных товаров своих брендов PEI и R заполнены — технологу отправлять нечего.' + (ptvOnly ? ` Без PTV — ${ptvOnly}; чтобы выгрузить и их, напишите «выгрузи для технолога и PTV».` : ''))];
+    if (!list.length) return [this.msg('У всех действующих напольных товаров своих брендов PEI и R заполнены — заполнять нечего.' + (ptvOnly ? ` Без PTV — ${ptvOnly}; чтобы выгрузить и их, напишите «выгрузи для заполнения характеристик и PTV».` : ''))];
     const keys = ['article', 'tm', 'collection', 'decor', 'purpose', 'type', 'format', 'thickness', 'color', 'surface', 'relief', 'design', 'pei', 'ptv', 'r'].filter((k) => model.cols[k]);
     const ExcelJS = require('exceljs'); const fs = require('fs');
-    const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('Для технолога');
+    const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('Заполнение характеристик');
     ws.addRow(keys.map((k) => model.labels[k] || k));
     const head = ws.getRow(1); head.font = { bold: true }; head.alignment = { wrapText: true, vertical: 'top' }; head.height = 45;
     for (const r of list) {
@@ -841,11 +841,11 @@ class TileChat {
     let desktop = path.join(require('os').homedir(), 'Desktop');
     try { desktop = require('electron').app.getPath('desktop'); } catch { /* запуск без Electron */ }
     const d = new Date(); const day = `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
-    let file = path.join(desktop, `Для технолога ${day}.xlsx`); let n = 2;
-    while (fs.existsSync(file)) file = path.join(desktop, `Для технолога ${day} (${n++}).xlsx`);
+    let file = path.join(desktop, `Для заполнения характеристик ${day}.xlsx`); let n = 2;
+    while (fs.existsSync(file)) file = path.join(desktop, `Для заполнения характеристик ${day} (${n++}).xlsx`);
     await wb.xlsx.writeFile(file);
     const cols = [...new Set(list.map((r) => r.collection))];
-    return [this.msg(`Файл для технолога: напольных товаров без ${withPtv ? 'PEI, PTV или R' : 'PEI или R'} — ${list.length}: ${list.slice(0, 12).map((r) => `${r.article} (${r.collection})`).join(', ')}${list.length > 12 ? '…' : ''}. Пустые ячейки выделены жёлтым. Когда технолог заполнит — перетащите файл сюда, покажу «было → станет» и внесу в таблицу.` + (ptvOnly ? ` Без одного PTV ещё — ${ptvOnly}, их в файл не брал; нужны — напишите «выгрузи для технолога и PTV».` : ''),
+    return [this.msg(`Файл для заполнения характеристик: напольных товаров без ${withPtv ? 'PEI, PTV или R' : 'PEI или R'} — ${list.length}: ${list.slice(0, 12).map((r) => `${r.article} (${r.collection})`).join(', ')}${list.length > 12 ? '…' : ''}. Пустые ячейки выделены жёлтым. Когда файл заполнят — перетащите его сюда, покажу «было → станет» и внесу в таблицу.` + (ptvOnly ? ` Без одного PTV ещё — ${ptvOnly}, их в файл не брал; нужны — напишите «выгрузи для заполнения характеристик и PTV».` : ''),
       { results: [{ ok: true, text: file, open: file, openText: 'Открыть файл' }] })];
   }
 
@@ -1118,7 +1118,7 @@ const HELP = [
   '• Подборка визуализаций: «подборка визуализаций Lugano» — свои рендеры и рендеры других коллекций, где Lugano в скобках, копией в папку на рабочем столе (можно «с tif», «и живые фото», «только main»)',
   '• Картинки (можно архивом ZIP или RAR): перетащите в чат и подпишите «фейсы в Kassel», «рендеры в Kassel 600x600 main», «живые фото в Kassel» или «фото товара 81258» — назову по правилам Katalog_optimize, проверю по таблице и размеру, покажу «было → станет». Малые текстуры увеличу сам (модель SwinIR, без Photoshop). Цвет по-английски можно подсказать: «81258 цвет light grey»',
   '• История выпусков: «когда выпускался 97742», «история выпусков Kassel» — собирается из файлов выпуска, которые вы перетаскиваете в чат',
-  '• Для технолога: «выгрузи для технолога» — файл с напольными товарами без PEI, PTV, R; заполненный файл перетащите обратно — внесу',
+  '• Для заполнения характеристик: «выгрузи для заполнения характеристик» — файл с напольными товарами без PEI, PTV, R; заполненный файл перетащите обратно — внесу',
   '• Записать задачу:\n  «задача: отправить файл технологу #плитка»',
   'Перед любым изменением я показываю план. Без кнопки «Выполнить» ничего не меняется. Всё, что не понял или не смог, попадает в журнал разработчику.',
 ].join('\n\n');
