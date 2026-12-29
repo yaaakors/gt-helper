@@ -70,19 +70,20 @@ async function build(root) {
   const all = await adirs(root, 5000);
   if (!all) return null;
   const tops = all.filter(topOk);
-  const map = new Map(); const level1 = [];
+  const map = new Map(); const level1 = []; const byName = new Map(); // byName — все папки с таким названием (у коллекции бывает папка у каждого бренда)
+  const keep = (k, e) => { if (!map.has(k)) map.set(k, e); if (!byName.has(k)) byName.set(k, []); byName.get(k).push(e); };
   const l1 = await Promise.all(tops.map((t) => adirs(path.join(root, t))));
-  tops.forEach((t, i) => { for (const n of (l1[i] || []).filter(collOk)) { const e = { parent: t, name: n, subs: null }; level1.push(e); if (!map.has(squash(n))) map.set(squash(n), e); } });
+  tops.forEach((t, i) => { for (const n of (l1[i] || []).filter(collOk)) { const e = { parent: t, name: n, subs: null }; level1.push(e); keep(squash(n), e); } });
   // второй уровень (<верхняя>\<Виробник>\<Колекція>) — по 12 папок одновременно
   let next = 0;
   await Promise.all(Array.from({ length: 12 }, async () => {
     while (next < level1.length) {
       const e = level1[next++]; const kids = await adirs(path.join(root, e.parent, e.name));
       e.subs = kids || [];
-      if (kids && !kids.some((k) => K.SUBDIR_FIX[k.trim().toLowerCase()])) for (const k of kids.filter(collOk)) if (!map.has(squash(k))) map.set(squash(k), { parent: path.join(e.parent, e.name), name: k, subs: null });
+      if (kids && !kids.some((k) => K.SUBDIR_FIX[k.trim().toLowerCase()])) for (const k of kids.filter(collOk)) keep(squash(k), { parent: path.join(e.parent, e.name), name: k, subs: null });
     }
   }));
-  return { root, at: Date.now(), tops, map };
+  return { root, at: Date.now(), tops, map, all: byName };
 }
 /** Указатель папок каталога. null — корень не задан или недоступен. fresh — перечитать сейчас. */
 async function index(root, fresh) {
@@ -107,6 +108,8 @@ async function reachable(dir, ms) {
   const ok = await Promise.race([probe, timeout]); clearTimeout(t); return ok;
 }
 /** Папка коллекции по указателю: {parent, name, dir} или null */
+/** Все папки коллекции с таким названием (Terragres\\Nero E Bianco и GoldenTile\\Nero E Bianco) */
+function findAll(ix, collection) { const l = ix && ix.all && ix.all.get(squash(collection)); return (l || []).map((e) => Object.assign({ dir: path.join(ix.root, e.parent, e.name) }, e)); }
 function find(ix, collection) { const e = ix && ix.map.get(squash(collection)); return e ? Object.assign({ dir: path.join(ix.root, e.parent, e.name) }, e) : null; }
 /** Картинки в папке (только сама папка, без вложенных) */
 async function images(dir) { const l = await list(dir); return (l || []).filter((d) => d.isFile() && IMG.test(d.name)).map((d) => d.name).sort((a, b) => a.localeCompare(b, 'uk', { numeric: true })); }
@@ -148,4 +151,4 @@ function ensureCollection(root, brand, collection) {
   }
   return { base, created, existed };
 }
-module.exports = { reachable, subdirs: adirs, index, reset, find, images, productPhotos, renders, brands, matchBrand, findCollection, missingSubs, defaultParent, collectionPaths, ensureCollection, SUBDIRS };
+module.exports = { findAll, reachable, subdirs: adirs, index, reset, find, images, productPhotos, renders, brands, matchBrand, findCollection, missingSubs, defaultParent, collectionPaths, ensureCollection, SUBDIRS };

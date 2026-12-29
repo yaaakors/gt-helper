@@ -261,7 +261,7 @@ function messageNode(m) {
     for (const r of m.results) {
       const cls = r.ok === true ? 'ok' : r.ok === false ? 'bad' : 'skip';
       box.append(el('div', { class: 'res ' + cls }, el('span', { class: 'mark', text: r.ok === true ? '✓' : r.ok === false ? '✕' : '–' }),
-        el('span', {}, r.text, r.open && el('button', { class: 'link', text: 'Открыть папку', onclick: () => api.open(r.open) })), r.note && el('small', { text: r.note })));
+        el('span', {}, r.text, r.open && el('button', { class: 'link', text: r.openText || 'Открыть папку', onclick: () => api.open(r.open) })), r.note && el('small', { text: r.note })));
     }
     node.append(box);
   }

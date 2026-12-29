@@ -12,7 +12,7 @@ const names = require('./names');
 const ru = require('./ru');
 const { Releases } = require('./releases');
 
-const ORDER = ['article', 'tm', 'collection', 'decor', 'purpose', 'usage', 'type', 'format', 'thickness', 'rect', 'color', 'surface', 'relief', 'frost', 'design', 'pei', 'ptv', 'r', 'ean', 'pcs', 'm2pack', 'w1', 'wpack', 'packsPal', 'm2pal', 'wpal', 'status', 'year', 'month', 'comment'];
+const ORDER = ['article', 'tm', 'collection', 'decor', 'purpose', 'usage', 'type', 'format', 'thickness', 'rect', 'color', 'surface', 'relief', 'frost', 'design', 'pei', 'ptv', 'r', 'ean', 'pcs', 'm2pack', 'w1', 'wpack', 'packsPal', 'm2pal', 'wpal', 'status', 'year', 'month', 'comment', 'country'];
 // Разделы карточки артикула
 const GROUPS = [
   ['Назначение', ['purpose', 'usage']],
@@ -20,7 +20,7 @@ const GROUPS = [
   ['Внешний вид', ['color', 'colorGroup', 'surface', 'relief', 'design', 'decor']],
   ['Технические', ['pei', 'r', 'ptv', 'frost']],
   ['Упаковка', ['ean', 'pcs', 'm2pack', 'w1', 'wpack', 'packsPal', 'm2pal', 'wpal', 'packNote']],
-  ['Выпуск', ['status', 'year', 'comment']],
+  ['Выпуск', ['status', 'year', 'country', 'comment']],
 ];
 const CARD_LABELS = { purpose: 'Пол или стена', usage: 'Помещения' };
 const WANTED = ['purpose', 'usage', 'type', 'format', 'thickness', 'color', 'surface', 'relief', 'design', 'pei', 'r', 'ean']; // что напомнить, если пусто
@@ -94,6 +94,8 @@ class TileChat {
         const table = { cols: ['Дата', 'Артикул', 'Код', 'Сколько'], rows: list.slice(0, 100).map((x) => [Releases.dmy(x.date), x.article, x.code, qty(x)]) };
         return [this.msg(`${title}: последний выпуск — ${Releases.dmy(list[0].date)}, всего выпусков в истории — ${new Set(list.map((x) => x.date + x.article)).size}.`, { card: { title: 'История выпусков', table, rows: [], note: `История собрана из файлов выпуска, которые были в чате, начиная с ${Releases.dmy(rel.all().map((x) => x.date).sort()[0])}.`, folder: '', open: '' } })];
       }
+      // «выгрузи для технолога»: напольные товары без PEI / PTV / R — отдельным файлом (доступ к главной таблице технологу не даём)
+      if (/технолог/iu.test(text) && !/добав|обнов/iu.test(text)) return await this.techExport(model, text);
       // «какие артикулы ещё не выпускались» — активные без даты выпуска
       if (/не\s+выпуска|не\s+выпущ|без\s+(даты\s+)?выпуска|ещ[её]\s+не\s+выш/iu.test(text) && !/добав|созда/iu.test(text)) {
         const list = model.rows.filter((r) => !String(r.year || '').trim() && !/^виведен/iu.test(r.status || ''));
@@ -272,6 +274,13 @@ class TileChat {
       if (!p.rect && p.format && p.type && model.rectRule[p.format + '|' + p.type]) { p.rect = model.rectRule[p.format + '|' + p.type]; p._auto.rect = 'по формату'; }
       if (!p.frost && p.type && model.frostRule[p.type]) { p.frost = model.frostRule[p.type]; p._auto.frost = 'по типу'; }
       if (!p.status) { p.status = (model.vocab.status || []).find((s) => /^актив/i.test(s)) || ''; if (p.status) p._auto.status = 'по умолчанию'; }
+      // страна: как у коллекции (чаще всего), иначе у своих брендов — Україна
+      if (model.cols.country && !p.country) {
+        const c = {}; for (const r of model.rows) if (p.collection && sheet.norm(r.collection) === sheet.norm(p.collection) && r.country) c[r.country] = (c[r.country] || 0) + 1;
+        const top = Object.entries(c).sort((a, b) => b[1] - a[1])[0];
+        if (top) { p.country = top[0]; p._auto.country = 'как у коллекции'; }
+        else if (/terragres|golden\s*tile|primavera|brickstyle|slimstyle|deseo/i.test(p.tm || '')) { p.country = 'Україна'; p._auto.country = 'свой бренд'; }
+      }
       // дата выпуска — только по факту, из файла выпуска; при ручном добавлении остаётся пустой
       if (d.release && !p.year) { p.year = String(d.release.year); p._auto.year = 'из файла выпуска'; if (model.cols.month) { p.month = String(d.release.month); p._auto.month = 'из файла выпуска'; } }
       if (!model.cols.month) delete p.month;
@@ -283,6 +292,7 @@ class TileChat {
       if (p.format && p.type && !p.rect) warnings.push(`Ректифікат для ${p.format} не знаю — таких ещё не было. Останется пустым.`);
     }
     if (d.products.some((p) => !p.year)) warnings.push('Дата выпуска пока пустая — поставлю её, когда артикул появится в файле выпуска.');
+    if (d.products.some((p) => /підлог/i.test(p.purpose || '') && !(p.pei && p.ptv && p.r))) warnings.push('PEI, PTV и R не заполняю — их вносит технолог. Когда наберётся, напишите «выгрузи для технолога»: дам файл только с такими товарами.');
     for (const w of d.extraWarnings || []) warnings.push(w);
     // плитка другой коллекции под другим именем (другой рынок) — папку не создаём: картинки в папке той коллекции
     const own = d.products.filter((p) => !p._analogColl);
@@ -366,14 +376,15 @@ class TileChat {
       // файл характеристик: показать отличия от таблицы и предложить внести
       let d;
       try { d = filesLib.specsDiff(sp.grid, model); } catch (e) { out.push(this.msg(`«${sp.name}»: ${e.message || e}`, { kind: 'bad' })); continue; }
-      const tail = [d.missing ? `В файле нет ${d.missing} артикулов, которые есть в таблице, — их не трогаю.` : '', d.onlyFile.length ? `Колонок ${d.onlyFile.map((x) => `«${x}»`).join(', ')} в таблице нет — их пропускаю.` : ''].filter(Boolean).join(' ');
+      const tail = [d.missing && d.matched > model.rows.length / 2 ? `В файле нет ${d.missing} артикулов, которые есть в таблице, — их не трогаю.` : '', d.onlyFile.length ? `Колонок ${d.onlyFile.map((x) => `«${x}»`).join(', ')} в таблице нет — их пропускаю.` : ''].filter(Boolean).join(' ');
       if (!d.changes.length && !d.fresh.length) { out.push(this.msg(`Сверил «${sp.name}» с таблицей: артикулов — ${d.matched}, отличий нет — обновлять нечего. ${tail}`.trim())); continue; }
       const age = sp.mtime ? ` Файл сохранён ${dmy(sp.mtime)}.` : '';
       if (d.brokenHead !== null) out.push(this.msg(`В файле «${sp.name}» заголовок первой колонки — «${d.brokenHead}» вместо «Артикул» (похоже, случайно затёрли). Считаю, что там артикулы; в файле поправьте.`, { kind: 'warn' }));
       const warn = 'Пустые ячейки файла значения в таблице не стирают. Если таблицу правили после того, как сохранили этот файл, эти правки откатятся — проверьте колонку «было».';
       if (d.changes.length) {
         const view = d.changes.map((c) => ({ article: c.article, collection: c.collection, rows: Object.entries(c.fields).map(([k, v]) => ({ key: k, label: this.label(model, k), from: model.byArticle.get(c.article.toLowerCase())[k], value: v })) }));
-        const plan = { id: uid(), mode: 'update', status: 'pending', warnings: [warn], changes: d.changes.map((c) => ({ article: c.article, fields: c.fields })), view, target: source.title(this.store) };
+        const overwrites = d.changes.some((c) => Object.keys(c.fields).some((k) => String(model.byArticle.get(c.article.toLowerCase())[k] || '').trim()));
+        const plan = { id: uid(), mode: 'update', status: 'pending', warnings: overwrites ? [warn] : [], changes: d.changes.map((c) => ({ article: c.article, fields: c.fields })), view, target: source.title(this.store) };
         this.plans.set(plan.id, plan);
         const nf = d.changes.reduce((n, c) => n + Object.keys(c.fields).length, 0);
         out.push(this.msg(`Сверил «${sp.name}» с таблицей: артикулов — ${d.matched}, с отличиями — ${d.changes.length} (значений — ${nf}).${age} ${tail} Вот что изменю:`.replace(/\s+/g, ' '), { plan }));
@@ -550,6 +561,26 @@ class TileChat {
     require('./colors-en').learn(this.store, ix, model, folders);
     let found = folders.find(ix, coll.name); let viaBase = '';
     if (!found && this.baseOf(coll.name)) { viaBase = this.baseOf(coll.name); found = folders.find(ix, viaBase); }
+    // у коллекции папка у каждого бренда (Terragres\Nero E Bianco и GoldenTile\Nero E Bianco) — берём папку бренда того товара,
+    // который на картинке главный: по формату из имени файла (до скобок)
+    let brandPick = '';
+    if (found) {
+      const dirs = folders.findAll(ix, viaBase || coll.name);
+      if (dirs.length > 1) {
+        const K = require('./katalog');
+        const rows = model.rows.filter((r) => sheet.norm(r.collection) === sheet.norm(coll.name));
+        const brands = new Set();
+        for (const f of files) {
+          const fm = K.allFmts(path.basename(f).replace(/\(.*$/, ''))[0]; if (!fm) continue;
+          for (const r of rows) { const rf = K.allFmts(r.format)[0]; if (rf && K.sameFmt(rf, fm)) brands.add(K.brandOf(r.tm)); }
+        }
+        if (brands.size === 1) {
+          const b = K.squash([...brands][0]);
+          const hit = dirs.find((d) => K.squash(String(d.parent).split(/[\\/]/)[0]) === b);
+          if (hit) { found = hit; brandPick = [...brands][0]; }
+        }
+      }
+    }
     if (!found) return [this.msg(`У коллекции ${coll.name} ещё нет папки на сети. Сначала напишите «создай папки для ${coll.name}», потом приложите картинки ещё раз.`, { kind: 'warn' })];
     // в имени файла — основное название коллекции (Kassel, а не Denver), как в таблице, без скобок
     const target = names.main(viaBase || coll.name);
@@ -564,7 +595,7 @@ class TileChat {
     if (stale) plan.warnings.unshift(stale);
     if (viaBase) plan.warnings.push(`У ${coll.name} своей папки нет — это ${viaBase} под другим названием. Кладу в папку ${viaBase}.`);
     const brandsIn = Object.keys(coll.tm || {});
-    if (brandsIn.length > 1) plan.warnings.push(`У коллекции несколько брендов (${brandsIn.join(', ')}). Кладу в папку: ${found.parent}. Если нужна другая — скажите.`);
+    if (brandsIn.length > 1) plan.warnings.push(brandPick ? `У коллекции несколько брендов. По формату на картинке это ${brandPick} — кладу в папку ${found.parent}.` : `У коллекции несколько брендов (${brandsIn.join(', ')}). Кладу в папку: ${found.parent}. Если нужна другая — скажите.`);
     plan.warnings.push('Пока программа добавляет файлы, с папкой коллекции никто не работает: ни gt-files, ни люди.');
     const good = plan.items.filter((i) => !i.error);
     if (plan.items.some((i) => i.needColor)) this.held = { files, text, time: Date.now() };
@@ -783,6 +814,41 @@ class TileChat {
     }
     return out.length ? out : this.unknown(text, 'Не понял, про какой артикул или коллекцию вопрос.');
   }
+  /** Файл для технолога: только напольные действующие товары, у которых не заполнены PEI, PTV или R */
+  async techExport(model, text) {
+    const need = ['pei', 'ptv', 'r'].filter((k) => model.cols[k]);
+    if (need.length < 3) return [this.msg('В таблице не нашёл колонок PEI, PTV и R — нечего выгружать.', { kind: 'warn' })];
+    // свои бренды (импорт технолог завода не меряет); по умолчанию — где нет PEI или R (у многих старых нет только PTV);
+    // «… и PTV» / «все» — ещё и те, где пустой только PTV
+    const withPtv = /ptv|птв|вс[её]\b/iu.test(String(text || ''));
+    const empty = (r, k) => !String(r[k] || '').trim();
+    const list = model.rows.filter((r) => /підлог/i.test(r.purpose || '') && !/^виведен/iu.test(r.status || '') && K.brandOf(r.tm)
+      && (empty(r, 'pei') || empty(r, 'r') || (withPtv && empty(r, 'ptv'))));
+    const ptvOnly = withPtv ? 0 : model.rows.filter((r) => /підлог/i.test(r.purpose || '') && !/^виведен/iu.test(r.status || '') && K.brandOf(r.tm) && !empty(r, 'pei') && !empty(r, 'r') && empty(r, 'ptv')).length;
+    if (!list.length) return [this.msg('У всех действующих напольных товаров своих брендов PEI и R заполнены — технологу отправлять нечего.' + (ptvOnly ? ` Без PTV — ${ptvOnly}; чтобы выгрузить и их, напишите «выгрузи для технолога и PTV».` : ''))];
+    const keys = ['article', 'tm', 'collection', 'decor', 'purpose', 'type', 'format', 'thickness', 'color', 'surface', 'relief', 'design', 'pei', 'ptv', 'r'].filter((k) => model.cols[k]);
+    const ExcelJS = require('exceljs'); const fs = require('fs');
+    const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('Для технолога');
+    ws.addRow(keys.map((k) => model.labels[k] || k));
+    const head = ws.getRow(1); head.font = { bold: true }; head.alignment = { wrapText: true, vertical: 'top' }; head.height = 45;
+    for (const r of list) {
+      const row = ws.addRow(keys.map((k) => { const v = String(r[k] || '').trim(); return /^\d+([.,]\d+)?$/.test(v) && !['article'].includes(k) ? Number(v.replace(',', '.')) : v; }));
+      keys.forEach((k, i) => { if (need.includes(k) && !String(r[k] || '').trim()) row.getCell(i + 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2A8' } }; });
+    }
+    keys.forEach((k, i) => { ws.getColumn(i + 1).width = need.includes(k) ? 16 : k === 'article' ? 10 : 14; });
+    ws.getColumn(1).numFmt = '@'; ws.views = [{ state: 'frozen', ySplit: 1, xSplit: 1 }];
+    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: keys.length } };
+    let desktop = path.join(require('os').homedir(), 'Desktop');
+    try { desktop = require('electron').app.getPath('desktop'); } catch { /* запуск без Electron */ }
+    const d = new Date(); const day = `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
+    let file = path.join(desktop, `Для технолога ${day}.xlsx`); let n = 2;
+    while (fs.existsSync(file)) file = path.join(desktop, `Для технолога ${day} (${n++}).xlsx`);
+    await wb.xlsx.writeFile(file);
+    const cols = [...new Set(list.map((r) => r.collection))];
+    return [this.msg(`Файл для технолога: напольных товаров без ${withPtv ? 'PEI, PTV или R' : 'PEI или R'} — ${list.length}: ${list.slice(0, 12).map((r) => `${r.article} (${r.collection})`).join(', ')}${list.length > 12 ? '…' : ''}. Пустые ячейки выделены жёлтым. Когда технолог заполнит — перетащите файл сюда, покажу «было → станет» и внесу в таблицу.` + (ptvOnly ? ` Без одного PTV ещё — ${ptvOnly}, их в файл не брал; нужны — напишите «выгрузи для технолога и PTV».` : ''),
+      { results: [{ ok: true, text: file, open: file, openText: 'Открыть файл' }] })];
+  }
+
   /** Уточнение в вопросе о коллекции: цвет, размер (±2 %), толщина. Возвращает { any, ok(rec), text } */
   cardFilter(model, text, p) {
     const t = String(text || ''); let pc = p && p.color;
@@ -1052,6 +1118,7 @@ const HELP = [
   '• Подборка визуализаций: «подборка визуализаций Lugano» — свои рендеры и рендеры других коллекций, где Lugano в скобках, копией в папку на рабочем столе (можно «с tif», «и живые фото», «только main»)',
   '• Картинки (можно архивом ZIP или RAR): перетащите в чат и подпишите «фейсы в Kassel», «рендеры в Kassel 600x600 main», «живые фото в Kassel» или «фото товара 81258» — назову по правилам Katalog_optimize, проверю по таблице и размеру, покажу «было → станет». Малые текстуры увеличу сам (модель SwinIR, без Photoshop). Цвет по-английски можно подсказать: «81258 цвет light grey»',
   '• История выпусков: «когда выпускался 97742», «история выпусков Kassel» — собирается из файлов выпуска, которые вы перетаскиваете в чат',
+  '• Для технолога: «выгрузи для технолога» — файл с напольными товарами без PEI, PTV, R; заполненный файл перетащите обратно — внесу',
   '• Записать задачу:\n  «задача: отправить файл технологу #плитка»',
   'Перед любым изменением я показываю план. Без кнопки «Выполнить» ничего не меняется. Всё, что не понял или не смог, попадает в журнал разработчику.',
 ].join('\n\n');

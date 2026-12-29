@@ -68,7 +68,8 @@ function read(grid, model) {
 }
 
 // поля, которые берём у похожего товара, если в файле их нет (EAN — никогда: он у каждого товара свой)
-const FROM_SIMILAR = ['type', 'purpose', 'usage', 'rect', 'relief', 'frost', 'design', 'pei', 'ptv', 'r', 'decor'];
+// PEI, PTV, R у похожего НЕ берём: их вносит технолог (решение Вита 29.12)
+const FROM_SIMILAR = ['type', 'purpose', 'usage', 'rect', 'relief', 'frost', 'design', 'decor'];
 const CHECK = { w1: 0.02, m2pack: 0.01, pcs: 0, packsPal: 0, m2pal: 0.01, wpack: 0.03, thickness: 0, surface: null, rect: null, purpose: null, relief: null, tm: null };
 
 /** Похожий товар: та же коллекция, тот же формат и толщина (действующий — лучше); иначе та же коллекция и формат; иначе коллекция */
