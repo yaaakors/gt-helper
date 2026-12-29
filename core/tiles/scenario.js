@@ -95,7 +95,7 @@ class TileChat {
         return [this.msg(`${title}: последний выпуск — ${Releases.dmy(list[0].date)}, всего выпусков в истории — ${new Set(list.map((x) => x.date + x.article)).size}.`, { card: { title: 'История выпусков', table, rows: [], note: `История собрана из файлов выпуска, которые были в чате, начиная с ${Releases.dmy(rel.all().map((x) => x.date).sort()[0])}.`, folder: '', open: '' } })];
       }
       // «выгрузи для заполнения характеристик» (раньше — «для технолога»): напольные товары без PEI / PTV / R — отдельным файлом (доступ к главной таблице технологу не даём)
-      if ((/технолог/iu.test(text) || (/выгруз|вигруз|файл|скача|дай/iu.test(text) && /заповн\S*|заполн\S*/iu.test(text) && /характеристик/iu.test(text))) && !/добав|обнов/iu.test(text)) return await this.techExport(model, text);
+      if (/выгруз|вигруз|файл|скача|дай/iu.test(text) && (/технолог/iu.test(text) || (/заповн\S*|заполн\S*/iu.test(text) && /характеристик/iu.test(text))) && !/добав|обнов|задач/iu.test(text)) return await this.techExport(model, text);
       // «какие артикулы ещё не выпускались» — активные без даты выпуска
       if (/не\s+выпуска|не\s+выпущ|без\s+(даты\s+)?выпуска|ещ[её]\s+не\s+выш/iu.test(text) && !/добав|созда/iu.test(text)) {
         const list = model.rows.filter((r) => !String(r.year || '').trim() && !/^виведен/iu.test(r.status || ''));
@@ -107,6 +107,8 @@ class TileChat {
       if (this.lastColl && Date.now() - this.lastColl.time < 30 * 60000 && /актуальн|активн|в\s+ассортимент|в\s+наявн|выведен|виведен|снят[ыо]|архивн/iu.test(text)
         && text.trim().split(/\s+/).length <= 8 && !/добав|обнов|измен|постав|запиш|замен/iu.test(text) && !/[A-Za-zА-Яа-яІі]{0,3}\d{2,}/.test(text)
         && ![...model.collections.values()].some((c) => c.name.length > 2 && text.toLowerCase().includes(c.name.toLowerCase()))) return this.info(model, [{ collection: this.lastColl.name }], text);
+      // «запиши в комментарий, что коллекция Core для Польши», «пометь, что Core — для Польши» → комментарий в таблице
+      { const r = this.commentPlan(model, text); if (r) return r; }
       let u; let note = '';
       const ai = this.ai && this.ai.ready() ? (s, t) => this.ai.json(s, t) : null;
       try { u = await understand(text, model, ai); } catch (e) {
@@ -814,6 +816,48 @@ class TileChat {
     }
     return out.length ? out : this.unknown(text, 'Не понял, про какой артикул или коллекцию вопрос.');
   }
+  /** Комментарий в таблицу: коллекции (всем её артикулам) или артикулам. null — если это не про комментарий */
+  commentPlan(model, text) {
+    const t = String(text || '').trim();
+    const verb = /^(запиши|запиш|напиши|добавь|внеси|пометь|помiть|поміть|отметь|відміть|укажи|вкажи)\S*/iu;
+    const asksComment = /комментар|коментар|примечан|примітк/iu.test(t);
+    if (!verb.test(t) || (!asksComment && !/\s(что|що)\s/iu.test(' ' + t + ' '))) return null;
+    if (!model.cols.comment) return null;
+    // кому: артикулы из текста или коллекция
+    const arts = [...t.matchAll(/(?<![\p{L}\d])[\p{L}\d]{4,8}(?![\p{L}\d])/gu)].map((x) => x[0]).filter((x) => /\d/.test(x) && model.byArticle.has(x.toLowerCase()));
+    let coll = null;
+    if (!arts.length) {
+      const lab = names.labels([...model.collections.values()].map((c) => c.name)); let hit = null;
+      for (const k of lab.keys()) if (k.length >= 3 && new RegExp('(^|[^\\p{L}])' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^\\p{L}])', 'iu').test(t) && (!hit || k.length > hit.length)) hit = k;
+      hit = hit || names.find(t, [...lab.keys()]) || names.partial(t, [...lab.keys()]);
+      if (hit) coll = lab.get(hit);
+    }
+    if (!arts.length && !coll) return asksComment ? [this.msg('Напишите, к какому артикулу или коллекции этот комментарий. Например: «запиши в комментарий, что коллекция Core для Польши».')] : null;
+    // что писать: после «комментарий:» или после «что», без названия коллекции и служебных слов
+    let what = (/(?:комментар\S*|коментар\S*|примечан\S*|примітк\S*)\s*[:—-]\s*(.+)$/iu.exec(t) || [])[1] || (/(?:^|\s)(?:что|що)\s+(.+)$/iu.exec(t) || [])[1] || '';
+    if (!what) what = t.replace(verb, '').replace(/(?:в|у)\s+(?:комментар\S*|коментар\S*|примечан\S*|примітк\S*)/iu, '');
+    const drop = [coll, ...arts].filter(Boolean).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'));
+    for (const d of drop) what = what.replace(new RegExp('(?:(?:для|у|по|в)\\s+)?(?:коллекци\\S*|колекці\\S*|артикул\\S*)?\\s*' + d, 'iu'), ' ');
+    what = what.replace(/^(?:[\s,.:;—-]|(?:и|та|і|это|є|це)(?=\s))+/iu, '').replace(/\s+/g, ' ').replace(/[\s.]+$/, '').trim();
+    if (!what) return [this.msg('Не понял, что написать в комментарий. Например: «запиши в комментарий, что коллекция Core для Польши».')];
+    what = what[0].toUpperCase() + what.slice(1);
+    const recs = arts.length ? arts.map((a) => model.byArticle.get(a.toLowerCase())) : model.rows.filter((r) => sheet.norm(r.collection) === sheet.norm(coll));
+    const changes = []; const view = [];
+    for (const r of recs) {
+      const cur = String(r.comment || '').trim();
+      if (cur && cur.toLowerCase().includes(what.toLowerCase())) continue; // уже написано
+      const val = cur ? `${cur}; ${what}` : what;
+      changes.push({ article: r.article, fields: { comment: val } });
+      view.push({ article: r.article, collection: r.collection, rows: [{ key: 'comment', label: this.label(model, 'comment'), from: cur, value: val }] });
+    }
+    const who = coll ? `коллекции ${coll} (артикулов — ${recs.length})` : recs.map((r) => r.article).join(', ');
+    if (!changes.length) return [this.msg(`У ${who} в комментарии уже есть «${what}» — менять нечего.`)];
+    const plan = { id: uid(), mode: 'update', status: 'pending', warnings: [], changes, view, target: source.title(this.store) };
+    if (changes.some((c) => view.find((v) => v.article === c.article).rows[0].from)) plan.warnings.push('Где комментарий уже был — допишу через «;», старый текст не стираю.');
+    this.plans.set(plan.id, plan);
+    return [this.msg(`Запишу в комментарий ${who}: «${what}».`, { plan })];
+  }
+
   /** Файл для заполнения характеристик: только напольные действующие товары, у которых не заполнены PEI, PTV или R */
   async techExport(model, text) {
     const need = ['pei', 'ptv', 'r'].filter((k) => model.cols[k]);
