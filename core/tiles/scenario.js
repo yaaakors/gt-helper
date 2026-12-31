@@ -824,7 +824,9 @@ class TileChat {
     if (!verb.test(t) || (!asksComment && !/\s(что|що)\s/iu.test(' ' + t + ' '))) return null;
     if (!model.cols.comment) return null;
     // кому: артикулы из текста или коллекция
-    const arts = [...t.matchAll(/(?<![\p{L}\d])[\p{L}\d]{4,8}(?![\p{L}\d])/gu)].map((x) => x[0]).filter((x) => /\d/.test(x) && model.byArticle.has(x.toLowerCase()));
+    // артикул после «аналог» — это текст комментария, а не кому писать
+    const anaArts = [...t.matchAll(/аналог\S*\s+([\p{L}\d]{4,8})(?![\p{L}\d])/giu)].map((x) => x[1]).filter((x) => model.byArticle.has(x.toLowerCase()));
+    const arts = [...t.matchAll(/(?<![\p{L}\d])[\p{L}\d]{4,8}(?![\p{L}\d])/gu)].map((x) => x[0]).filter((x) => /\d/.test(x) && model.byArticle.has(x.toLowerCase()) && !anaArts.includes(x));
     let coll = null;
     if (!arts.length) {
       // коллекция: сразу после слова «коллекция», иначе — первая названная (в «Denver … аналог Kassel» это Denver)
@@ -845,21 +847,40 @@ class TileChat {
     const drop = [coll, ...arts].filter(Boolean).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'));
     for (const d of drop) what = what.replace(new RegExp('(?:(?:для|у|по|в)\\s+)?(?:коллекци\\S*|колекці\\S*|артикул\\S*)?\\s*' + d, 'iu'), ' ');
     what = what.replace(/^(?:[\s,.:;—-]|(?:и|та|і|это|є|це)(?=\s))+/iu, '').replace(/\s+/g, ' ').replace(/[\s.]+$/, '').trim();
+    // «аналог 812П3» → «аналог 812П3 (Kassel)»
+    for (const x of anaArts) { const rec = model.byArticle.get(x.toLowerCase()); if (rec && rec.collection && !what.includes('(' + names.main(rec.collection))) what = what.replace(new RegExp('(аналог\\S*\\s+)' + x, 'iu'), `$1${x} (${names.main(rec.collection)})`); }
     if (!what) return [this.msg('Не понял, что написать в комментарий. Например: «запиши в комментарий, что коллекция Core для Польши».')];
     what = what[0].toUpperCase() + what.slice(1);
     const recs = arts.length ? arts.map((a) => model.byArticle.get(a.toLowerCase())) : model.rows.filter((r) => sheet.norm(r.collection) === sheet.norm(coll));
+    // «аналог Kassel» → у каждого артикула свой аналог: «Аналог 81258 (Kassel)» — тот же цвет и формат в той коллекции
+    let anaColl = null; let anaWord = '';
+    { const lab = names.labels([...model.collections.values()].map((c) => c.name));
+      for (const k of lab.keys()) { const m = new RegExp('(аналог\\S*)\\s+(' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')(?![\\p{L}])', 'iu').exec(what); if (m && (!anaColl || k.length > anaWord.length)) { anaColl = lab.get(k); anaWord = m[0]; } } }
+    const noAna = [];
     const changes = []; const view = [];
     for (const r of recs) {
       const cur = String(r.comment || '').trim();
-      if (cur && cur.toLowerCase().includes(what.toLowerCase())) continue; // уже написано
-      const val = cur ? `${cur}; ${what}` : what;
+      let text1 = what;
+      if (anaColl) {
+        // только тот же цвет, формат и толщина; если отличается одна толщина — подсказать, но не писать
+        const a = require('./classifier').analogOf(model, r, anaColl); const other = a.list.filter((x) => sheet.norm(x.collection) !== sheet.norm(r.collection));
+        const hit = a.tier >= 0 && a.tier <= 1 ? other[0] : null;
+        if (hit) text1 = what.replace(anaWord, `${anaWord.split(/\s+/)[0]} ${hit.article} (${names.main(hit.collection)})`);
+        else noAna.push(a.tier === 2 && other[0] ? `${r.article} (похож ${other[0].article}, но толщина ${String(other[0].thickness).replace('.', ',')} мм, а не ${String(r.thickness).replace('.', ',')})` : r.article);
+      }
+      if (cur && cur.toLowerCase().includes(text1.toLowerCase())) continue; // уже написано
+      // уже было «Аналог Kassel …» без артикула — заменяем его на вариант с артикулом, а не дописываем второй раз
+      const i0 = text1 !== what ? cur.toLowerCase().indexOf(what.toLowerCase()) : -1;
+      const val = i0 >= 0 ? cur.slice(0, i0) + text1 + cur.slice(i0 + what.length) : cur ? `${cur}; ${text1}` : text1;
       changes.push({ article: r.article, fields: { comment: val } });
       view.push({ article: r.article, collection: r.collection, rows: [{ key: 'comment', label: this.label(model, 'comment'), from: cur, value: val }] });
     }
     const who = coll ? `коллекции ${coll} (артикулов — ${recs.length})` : recs.map((r) => r.article).join(', ');
     if (!changes.length) return [this.msg(`У ${who} в комментарии уже есть «${what}» — менять нечего.`)];
+    if (noAna.length) var anaWarn = `В коллекции ${names.main(anaColl)} нет плитки того же цвета, формата и толщины для: ${noAna.join('; ')} — там артикул аналога не пишу, только «${anaWord}». Если аналог всё же есть — напишите, например, «для DN296 запиши в комментарий аналог 812П3».`;
     const plan = { id: uid(), mode: 'update', status: 'pending', warnings: [], changes, view, target: source.title(this.store) };
     if (changes.some((c) => view.find((v) => v.article === c.article).rows[0].from)) plan.warnings.push('Где комментарий уже был — допишу через «;», старый текст не стираю.');
+    if (noAna.length) plan.warnings.push(anaWarn);
     this.plans.set(plan.id, plan);
     return [this.msg(`Запишу в комментарий ${who}: «${what}».`, { plan })];
   }

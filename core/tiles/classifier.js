@@ -136,4 +136,4 @@ function compare(model, p, from, label, analogColl) {
   return { sim, others: s.list.slice(1, 4).map((r) => r.article), tierText, diffs, filled };
 }
 
-module.exports = { isClassifier, read, similar, compare, FROM_SIMILAR };
+module.exports = { isClassifier, read, similar, compare, analogOf, FROM_SIMILAR };
